@@ -1,0 +1,603 @@
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import List, Optional
+import numpy as np
+import random
+import torch
+import threading
+
+from crowd_synthesis.simulator import CrowdSimulator
+from crowd_synthesis.env.spatial_context import SpatialContext
+from crowd_synthesis.agents.base_agent import BaseAgent
+from crowd_synthesis.agents.env_diff_agent import EnvDiffAgent
+from crowd_synthesis.agents.cedrl_agent import CEDRLAgent
+
+app = FastAPI(title="Crowd Simulation API Server")
+
+# Enable CORS for frontend cross-origin requests
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"], # Allow all origins for development simplicity
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Global Simulation instance and thread safety lock
+simulator: Optional[CrowdSimulator] = None
+sim_lock = threading.Lock()
+
+sim_config = {
+    "emitter_active": True,
+    "spawn_interval": 4,
+    "max_agents": 35,
+    "disturber_ratio": 0.2, # 20% abnormal agents
+    "agents_spawned": 0,
+    "next_agent_id": 0,
+    "grouping_ratio": 0.3,
+    "group_size": 3,
+    "cohesion_strength": 0.8,
+    "current_group_id": 1,
+    "group_spawn_counter": 0,
+}
+
+# Abnormal state mapper
+STATE_NAMES = {
+    0: "Moving Normal",
+    1: "Slowing Down",
+    2: "Going Opposite",
+    3: "Stopped Suddenly",
+    4: "Aggressive Charge"
+}
+
+# Abnormal agent dynamic states (agent_id -> (state_index, elapsed_time))
+abnormal_states = {}
+# Unified agent psychological states (agent_id -> "normal" | "panicked" | "annoyed" | "fighting" | "talking")
+agent_reactions = {}
+# Active social interactions (agent_id -> {"type": "fighting" | "talking", "partner_id": int, "timer": float})
+active_interactions = {}
+
+# Input Pydantic models
+class InitConfig(BaseModel):
+    width: float = 30.0
+    height: float = 30.0
+    emitter_active: bool = True
+    spawn_interval: int = 4
+    max_agents: int = 35
+    disturber_ratio: float = 0.2
+    num_initial_fillers: int = 5
+    num_initial_anomalies: int = 1
+    grouping_ratio: float = 0.3
+    group_size: int = 3
+    cohesion_strength: float = 0.8
+
+class InjectAgentRequest(BaseModel):
+    x: float
+    y: float
+    goal_x: float = 27.0
+    goal_y: float = 15.0
+    state_idx: int = 3 # default Stopped Suddenly
+    w_comp: float = 1.0
+
+@app.post("/initialize")
+def initialize_sim(config: InitConfig):
+    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions
+    
+    with sim_lock:
+        # 1. Reset state registries
+        abnormal_states.clear()
+        agent_reactions.clear()
+        active_interactions.clear()
+        
+        # 2. Update config
+        sim_config["emitter_active"] = config.emitter_active
+        sim_config["spawn_interval"] = config.spawn_interval
+        sim_config["max_agents"] = config.max_agents
+        sim_config["disturber_ratio"] = config.disturber_ratio
+        sim_config["grouping_ratio"] = config.grouping_ratio
+        sim_config["group_size"] = config.group_size
+        sim_config["cohesion_strength"] = config.cohesion_strength
+        sim_config["agents_spawned"] = 0
+        sim_config["next_agent_id"] = 0
+        sim_config["current_group_id"] = 1
+        sim_config["group_spawn_counter"] = 0
+        
+        # 3. Instantiate simulator
+        device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        simulator = CrowdSimulator(width=config.width, height=config.height, dt=0.1, device=device)
+        
+        # Clear any default spawned agents
+        simulator.agents = []
+        
+        # Set corridor boundaries
+        # Top wall
+        simulator.spatial_ctx.add_obstacle_boundary(np.array([1.0, 20.0]), np.array([29.0, 20.0]))
+        simulator.rvo_solver.add_obstacle([(1.0, 20.0), (29.0, 20.0)])
+        # Bottom wall
+        simulator.spatial_ctx.add_obstacle_boundary(np.array([1.0, 10.0]), np.array([29.0, 10.0]))
+        simulator.rvo_solver.add_obstacle([(1.0, 10.0), (29.0, 10.0)])
+        simulator.rvo_solver.process_obstacles()
+        
+        next_id = 0
+        
+        # Spawn initial fillers with grouping assignments
+        num_grouped = int(config.num_initial_fillers * config.grouping_ratio)
+        group_id_counter = 1
+        grouped_count = 0
+        
+        for i in range(config.num_initial_fillers):
+            spawn_pos = np.array([np.random.uniform(4.0, 12.0), np.random.uniform(11.0, 19.0)], dtype=np.float32)
+            goal_pos = np.array([27.0, np.random.uniform(11.0, 19.0)], dtype=np.float32)
+            
+            agent = EnvDiffAgent(next_id, spawn_pos, goal_pos)
+            agent.cohesion_scale = config.cohesion_strength
+            
+            if i < num_grouped:
+                agent.group_id = group_id_counter
+                grouped_count += 1
+                if grouped_count >= config.group_size:
+                    group_id_counter += 1
+                    grouped_count = 0
+                    
+            rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+            agent.rvo_id = rvo_idx
+            simulator.agents.append(agent)
+            
+            agent_reactions[next_id] = "normal"
+            next_id += 1
+            sim_config["agents_spawned"] += 1
+            
+        sim_config["current_group_id"] = group_id_counter + 1
+        
+        # Spawn initial anomalies
+        for _ in range(config.num_initial_anomalies):
+            spawn_pos = np.array([np.random.uniform(15.0, 22.0), np.random.uniform(11.0, 19.0)], dtype=np.float32)
+            goal_pos = np.array([3.0, 15.0], dtype=np.float32)
+            
+            agent = CEDRLAgent(next_id, spawn_pos, goal_pos, w_comp=1.0)
+            rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+            agent.rvo_id = rvo_idx
+            simulator.agents.append(agent)
+            
+            # Start in "Going Opposite" (state 2) or "Stopped" (state 3)
+            initial_state = random.choice([2, 3])
+            abnormal_states[next_id] = (initial_state, 0.0)
+            agent_reactions[next_id] = "normal"
+            
+            next_id += 1
+            sim_config["agents_spawned"] += 1
+            
+        sim_config["next_agent_id"] = next_id
+        
+        return {"status": "success", "message": "Simulation initialized", "num_agents": len(simulator.agents)}
+
+@app.post("/step")
+def step_sim():
+    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions
+    
+    if simulator is None:
+        raise HTTPException(status_code=400, detail="Simulation not initialized. Call /initialize first.")
+        
+    with sim_lock:
+        dt = simulator.dt
+        
+        # 1. Emitter logic at Point A (3.0, 15.0)
+        if sim_config["emitter_active"] and len(simulator.agents) < sim_config["max_agents"]:
+            if simulator.step_count % sim_config["spawn_interval"] == 0:
+                spawn_y = 15.0 + np.random.uniform(-1.5, 1.5)
+                spawn_pos = np.array([3.0, spawn_y], dtype=np.float32)
+                goal_b = np.array([27.0, 15.0], dtype=np.float32)
+                
+                # Determine type
+                is_abnormal = (random.random() < sim_config["disturber_ratio"])
+                next_id = sim_config["next_agent_id"]
+                
+                if is_abnormal:
+                    agent = CEDRLAgent(next_id, spawn_pos, goal_b, w_comp=1.0)
+                    agent.target_speed = 1.2
+                    abnormal_states[next_id] = (0, 0.0) # Moving normal initially
+                    agent_reactions[next_id] = "normal"
+                else:
+                    agent = EnvDiffAgent(next_id, spawn_pos, goal_b)
+                    agent.target_speed = 1.6
+                    agent.cohesion_scale = sim_config["cohesion_strength"]
+                    
+                    # Group spawning logic: members spawned in succession to stay close
+                    if sim_config["group_spawn_counter"] > 0:
+                        agent.group_id = sim_config["current_group_id"]
+                        sim_config["group_spawn_counter"] -= 1
+                        if sim_config["group_spawn_counter"] == 0:
+                            sim_config["current_group_id"] += 1
+                    else:
+                        if random.random() < sim_config["grouping_ratio"]:
+                            agent.group_id = sim_config["current_group_id"]
+                            sim_config["group_spawn_counter"] = sim_config["group_size"] - 1
+                            if sim_config["group_spawn_counter"] == 0:
+                                sim_config["current_group_id"] += 1
+                                
+                    agent_reactions[next_id] = "normal"
+                    
+                rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+                agent.rvo_id = rvo_idx
+                simulator.agents.append(agent)
+                
+                sim_config["next_agent_id"] += 1
+                sim_config["agents_spawned"] += 1
+                
+        # Update dynamic cohesion scale for existing agents in case it changes
+        for agent in simulator.agents:
+            if isinstance(agent, EnvDiffAgent):
+                agent.cohesion_scale = sim_config["cohesion_strength"]
+                
+        # 2. Update active interactions timers
+        expired_ids = set()
+        for agent_id, inter in list(active_interactions.items()):
+            inter["timer"] -= dt
+            if inter["timer"] <= 0:
+                expired_ids.add(agent_id)
+                
+        # Remove expired interactions and reset behavior states of involved agents
+        for agent_id in expired_ids:
+            inter = active_interactions.pop(agent_id, None)
+            if inter:
+                partner_id = inter["partner_id"]
+                active_interactions.pop(partner_id, None)
+                # Reset behavior state for any Tier 2 agents involved
+                for a in simulator.agents:
+                    if a.id in [agent_id, partner_id] and isinstance(a, CEDRLAgent):
+                        abnormal_states[a.id] = (0, 0.0) # Reset to moving normal
+                        
+        # 3. Update abnormal agent behavior timers and state transitions
+        for agent in simulator.agents:
+            agent.update_distraction_state(dt)
+            if isinstance(agent, CEDRLAgent):
+                if agent.id not in abnormal_states:
+                    abnormal_states[agent.id] = (0, 0.0)
+                
+                # If currently fighting or talking, hold that state and don't change state automatically
+                if agent.id in active_interactions:
+                    continue
+                    
+                curr_state, elapsed = abnormal_states[agent.id]
+                elapsed += dt
+                if elapsed >= 3.0:
+                    elapsed = 0.0
+                    curr_state = np.random.choice([0, 1, 2, 3, 4])
+                abnormal_states[agent.id] = (curr_state, elapsed)
+                
+        # 4. Check for new interactions (Fighting & Talking)
+        # 4a. Fighting check: Tier 2 (Aggressive, state 4) near any agent (< 0.8m)
+        for agent in simulator.agents:
+            if agent.id in active_interactions:
+                continue
+            if isinstance(agent, CEDRLAgent) and abnormal_states.get(agent.id, (0, 0.0))[0] == 4:
+                # Find any other agent within 0.8m
+                for other in simulator.agents:
+                    if other.id == agent.id or other.id in active_interactions:
+                        continue
+                    dist = np.linalg.norm(agent.pos - other.pos)
+                    if dist < 0.8:
+                        active_interactions[agent.id] = {"type": "fighting", "partner_id": other.id, "timer": 3.0}
+                        active_interactions[other.id] = {"type": "fighting", "partner_id": agent.id, "timer": 3.0}
+                        break
+                        
+        # 4b. Talking check: Two non-interacting, non-panicked agents within 1.2m (1.5% chance)
+        for i, agent in enumerate(simulator.agents):
+            if agent.id in active_interactions:
+                continue
+                
+            # Compute if agent is panicked (near an aggressive agent or an active fight)
+            is_panicked = False
+            for other in simulator.agents:
+                if isinstance(other, CEDRLAgent) and abnormal_states.get(other.id, (0, 0.0))[0] == 4:
+                    if np.linalg.norm(agent.pos - other.pos) < 3.5:
+                        is_panicked = True
+                        break
+            for fid, inter in active_interactions.items():
+                if inter["type"] == "fighting":
+                    f_agent = next((a for a in simulator.agents if a.id == fid), None)
+                    if f_agent and np.linalg.norm(agent.pos - f_agent.pos) < 3.5:
+                        is_panicked = True
+                        break
+                        
+            if is_panicked:
+                continue
+                
+            # If Tier 2, make sure they are not aggressive (state 4)
+            if isinstance(agent, CEDRLAgent) and abnormal_states.get(agent.id, (0, 0.0))[0] == 4:
+                continue
+                
+            for other in simulator.agents[i+1:]:
+                if other.id in active_interactions:
+                    continue
+                    
+                # Check if other is panicked
+                other_panicked = False
+                for o2 in simulator.agents:
+                    if isinstance(o2, CEDRLAgent) and abnormal_states.get(o2.id, (0, 0.0))[0] == 4:
+                        if np.linalg.norm(other.pos - o2.pos) < 3.5:
+                            other_panicked = True
+                            break
+                for fid, inter in active_interactions.items():
+                    if inter["type"] == "fighting":
+                        f_agent = next((a for a in simulator.agents if a.id == fid), None)
+                        if f_agent and np.linalg.norm(other.pos - f_agent.pos) < 3.5:
+                            other_panicked = True
+                            break
+                            
+                if other_panicked:
+                    continue
+                    
+                # If other is Tier 2, make sure they are not aggressive (state 4)
+                if isinstance(other, CEDRLAgent) and abnormal_states.get(other.id, (0, 0.0))[0] == 4:
+                    continue
+                    
+                dist = np.linalg.norm(agent.pos - other.pos)
+                if dist < 1.2:
+                    if random.random() < 0.015:
+                        active_interactions[agent.id] = {"type": "talking", "partner_id": other.id, "timer": 4.0}
+                        active_interactions[other.id] = {"type": "talking", "partner_id": agent.id, "timer": 4.0}
+                        break
+                        
+        # 5. Analyze and register psychological states for all agents
+        for agent in simulator.agents:
+            if agent.id in active_interactions:
+                agent_reactions[agent.id] = active_interactions[agent.id]["type"]
+            elif isinstance(agent, EnvDiffAgent):
+                reaction = "normal"
+                # Check for panic (near aggressive agent < 3.5m or fight < 3.5m)
+                is_panicked = False
+                for other in simulator.agents:
+                    if isinstance(other, CEDRLAgent) and abnormal_states.get(other.id, (0, 0.0))[0] == 4:
+                        if np.linalg.norm(other.pos - agent.pos) < 3.5:
+                            is_panicked = True
+                            break
+                for fid, inter in active_interactions.items():
+                    if inter["type"] == "fighting":
+                        f_agent = next((a for a in simulator.agents if a.id == fid), None)
+                        if f_agent and np.linalg.norm(agent.pos - f_agent.pos) < 3.5:
+                            is_panicked = True
+                            break
+                
+                if is_panicked:
+                    reaction = "panicked"
+                else:
+                    # Check for annoyed (abnormal agent slows down / stops / opposite in front < 2.5m)
+                    for other in simulator.agents:
+                        if isinstance(other, CEDRLAgent):
+                            dist = np.linalg.norm(other.pos - agent.pos)
+                            if dist < 2.5:
+                                other_state, _ = abnormal_states.get(other.id, (0, 0.0))
+                                if other_state in [1, 2, 3]:
+                                    to_other = other.pos - agent.pos
+                                    if np.dot(agent.heading, to_other) > 0: # other in front
+                                        reaction = "annoyed"
+                                        break
+                agent_reactions[agent.id] = reaction
+            else:
+                # Abnormal agents not interacting are in normal reaction state
+                agent_reactions[agent.id] = "normal"
+                
+        # 6. Compute preferred velocities incorporating psychological states and interactions
+        for agent in simulator.agents:
+            reaction = agent_reactions.get(agent.id, "normal")
+            
+            if reaction == "fighting":
+                # Scuffling scritch-scratch random jitter
+                pref_vel = np.random.uniform(-0.4, 0.4, size=2).astype(np.float32)
+                simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)
+                
+            elif reaction == "talking":
+                # Stand still
+                pref_vel = np.array([0.0, 0.0], dtype=np.float32)
+                simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)
+                
+            elif isinstance(agent, EnvDiffAgent):
+                # Standard diffusion preferred velocity
+                pref_vel = agent.compute_preferred_velocity(
+                    simulator.spatial_ctx, 
+                    simulator.agents, 
+                    simulator.unet_model, 
+                    simulator.encoder_model, 
+                    dt, 
+                    simulator.device
+                )
+                
+                if reaction == "panicked":
+                    # Flee from closest aggressive agent or active fight
+                    closest_danger_pos = None
+                    min_dist = float('inf')
+                    for other in simulator.agents:
+                        # Check aggressive agents
+                        if isinstance(other, CEDRLAgent) and abnormal_states.get(other.id, (0, 0.0))[0] == 4:
+                            d = np.linalg.norm(other.pos - agent.pos)
+                            if d < min_dist:
+                                min_dist = d
+                                closest_danger_pos = other.pos
+                        # Check fighting agents
+                        elif agent_reactions.get(other.id) == "fighting":
+                            d = np.linalg.norm(other.pos - agent.pos)
+                            if d < min_dist:
+                                min_dist = d
+                                closest_danger_pos = other.pos
+                                
+                    if closest_danger_pos is not None:
+                        flee_dir = agent.pos - closest_danger_pos
+                        flee_dir_norm = flee_dir / (np.linalg.norm(flee_dir) + 1e-5)
+                        pref_vel = flee_dir_norm * 2.2 # run fast
+                elif reaction == "annoyed":
+                    perp_dir = np.array([-agent.heading[1], agent.heading[0]], dtype=np.float32)
+                    steer_side = 1.0 if agent.pos[1] < 15.0 else -1.0
+                    pref_vel = (agent.heading * 0.8) + (perp_dir * steer_side * 1.0)
+                    pref_vel = (pref_vel / np.linalg.norm(pref_vel)) * 1.1 # slow avoid
+                    
+                simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)
+                
+            elif isinstance(agent, CEDRLAgent):
+                curr_state, _ = abnormal_states.get(agent.id, (0, 0.0))
+                goal_b = np.array([27.0, 15.0], dtype=np.float32)
+                to_goal = goal_b - agent.pos
+                dist_goal = np.linalg.norm(to_goal)
+                goal_dir = to_goal / dist_goal if dist_goal > 1e-4 else np.array([1.0, 0.0])
+                
+                if curr_state == 0:
+                    pref_vel = goal_dir * 1.2
+                elif curr_state == 1:
+                    pref_vel = goal_dir * 0.3
+                elif curr_state == 2:
+                    pref_vel = -goal_dir * 1.0
+                elif curr_state == 3:
+                    pref_vel = np.array([0.0, 0.0], dtype=np.float32)
+                elif curr_state == 4:
+                    closest_normal = None
+                    min_dist = float('inf')
+                    for other in simulator.agents:
+                        if isinstance(other, EnvDiffAgent):
+                            dist = np.linalg.norm(other.pos - agent.pos)
+                            if dist < min_dist and dist < 6.0:
+                                min_dist = dist
+                                closest_normal = other
+                    if closest_normal is not None:
+                        charge_dir = closest_normal.pos - agent.pos
+                        charge_dir_norm = charge_dir / (np.linalg.norm(charge_dir) + 1e-5)
+                        pref_vel = charge_dir_norm * 2.2
+                    else:
+                        pref_vel = goal_dir * 2.2
+                        
+                agent.apply_policy_action(np.array([0.0, 0.0]), dt)
+                simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)
+                
+        # 7. RVO physics updates
+        for agent in simulator.agents:
+            simulator.rvo_solver.set_agent_position(agent.rvo_id, agent.pos)
+            simulator.rvo_solver.set_agent_velocity(agent.rvo_id, agent.vel)
+            
+        simulator.rvo_solver.step()
+        
+        # 8. Pull back coordinates and apply heading overrides
+        agent_states = []
+        for agent in simulator.agents:
+            new_pos = simulator.rvo_solver.get_agent_position(agent.rvo_id)
+            new_vel = simulator.rvo_solver.get_agent_velocity(agent.rvo_id)
+            agent.update_kinematics(new_pos, new_vel)
+            
+        # Override headings for talking agents to face each other
+        for agent_id, inter in active_interactions.items():
+            if inter["type"] == "talking":
+                partner_id = inter["partner_id"]
+                agent_a = next((a for a in simulator.agents if a.id == agent_id), None)
+                agent_b = next((a for a in simulator.agents if a.id == partner_id), None)
+                if agent_a and agent_b:
+                    to_partner = agent_b.pos - agent_a.pos
+                    dist = np.linalg.norm(to_partner)
+                    if dist > 1e-4:
+                        agent_a.heading = to_partner / dist
+                        
+        for agent in simulator.agents:
+            react_state = agent_reactions.get(agent.id, "normal")
+            if isinstance(agent, EnvDiffAgent):
+                agent.update_history()
+                agent_states.append({
+                    "id": agent.id,
+                    "x": float(agent.pos[0]),
+                    "y": float(agent.pos[1]),
+                    "vx": float(agent.vel[0]),
+                    "vy": float(agent.vel[1]),
+                    "heading_x": float(agent.heading[0]),
+                    "heading_y": float(agent.heading[1]),
+                    "type": "filler",
+                    "reaction": react_state,
+                    "state": "Normal Walker",
+                    "group_id": int(agent.group_id)
+                })
+            elif isinstance(agent, CEDRLAgent):
+                curr_state, _ = abnormal_states.get(agent.id, (0, 0.0))
+                agent_states.append({
+                    "id": agent.id,
+                    "x": float(agent.pos[0]),
+                    "y": float(agent.pos[1]),
+                    "vx": float(agent.vel[0]),
+                    "vy": float(agent.vel[1]),
+                    "heading_x": float(agent.heading[0]),
+                    "heading_y": float(agent.heading[1]),
+                    "type": "anomaly",
+                    "reaction": react_state,
+                    "state": STATE_NAMES[curr_state],
+                    "group_id": 0
+                })
+                
+        simulator.check_collisions()
+        simulator.global_time += dt
+        simulator.step_count += 1
+        
+        # Calculate counts including new reaction states
+        counts = {"normal": 0, "panicked": 0, "annoyed": 0, "fighting": 0, "talking": 0}
+        for agent in simulator.agents:
+            react_state = agent_reactions.get(agent.id, "normal")
+            if react_state in counts:
+                counts[react_state] += 1
+                
+        return {
+            "step": simulator.step_count,
+            "time": simulator.global_time,
+            "collisions": simulator.num_collisions,
+            "metrics": counts,
+            "agents": agent_states
+        }
+
+@app.post("/inject_agent")
+def inject_agent(req: InjectAgentRequest):
+    global simulator, sim_config, abnormal_states, agent_reactions
+    
+    if simulator is None:
+        raise HTTPException(status_code=400, detail="Simulation not initialized.")
+        
+    with sim_lock:
+        next_id = sim_config["next_agent_id"]
+        pos = np.array([req.x, req.y], dtype=np.float32)
+        goal = np.array([req.goal_x, req.goal_y], dtype=np.float32)
+        
+        agent = CEDRLAgent(next_id, pos, goal, w_comp=req.w_comp)
+        rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+        agent.rvo_id = rvo_idx
+        
+        simulator.agents.append(agent)
+        abnormal_states[next_id] = (req.state_idx, 0.0) # Set to specified state
+        agent_reactions[next_id] = "normal"
+        
+        sim_config["next_agent_id"] += 1
+        sim_config["agents_spawned"] += 1
+        
+        return {"status": "success", "agent_id": next_id, "message": f"Injected abnormal agent in state '{STATE_NAMES[req.state_idx]}'"}
+
+@app.get("/metrics")
+def get_metrics():
+    global simulator, abnormal_states, agent_reactions
+    
+    if simulator is None:
+        return {"active": False}
+        
+    with sim_lock:
+        counts = {"normal": 0, "panicked": 0, "annoyed": 0, "fighting": 0, "talking": 0}
+        for agent in simulator.agents:
+            react_state = agent_reactions.get(agent.id, "normal")
+            if react_state in counts:
+                counts[react_state] += 1
+                
+        return {
+            "active": True,
+            "step": simulator.step_count,
+            "time": simulator.global_time,
+            "collisions": simulator.num_collisions,
+            "normal_count": counts["normal"],
+            "panicked_count": counts["panicked"],
+            "annoyed_count": counts["annoyed"],
+            "fighting_count": counts["fighting"],
+            "talking_count": counts["talking"],
+            "total_agents": len(simulator.agents)
+        }
+
+if __name__ == "__main__":
+    uvicorn.run("backend_server:app", host="127.0.0.1", port=8000, reload=False)
