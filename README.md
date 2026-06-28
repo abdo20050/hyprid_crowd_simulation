@@ -46,6 +46,41 @@ Launch the React-Vite web visualization interface:
 
 ---
 
+## Running with Docker (Alternative Setup)
+
+You can containerize and run the entire stack (both the React-Vite frontend and FastAPI backend) using Docker. This runs the systems inside isolated environments without needing compilation chains or Conda environment configurations on your host system.
+
+### 1. Build the Images
+Build both the frontend (Node/Nginx) and backend (Python 3.10 with RVO2 bindings) Docker images:
+```bash
+./setup_and_run.sh --docker-build
+```
+
+### 2. Launch the Application Stack
+Run the containers in detached mode:
+```bash
+./setup_and_run.sh --docker-up
+```
+Once running, you can access the applications locally:
+- **Web GUI (Frontend)**: [http://localhost:5173](http://localhost:5173)
+- **FastAPI Server (Backend)**: [http://localhost:8000](http://localhost:8000)
+
+To view backend or frontend logs, run: `docker compose logs -f`
+
+### 3. Tear Down the Containers
+Stop and remove active containers:
+```bash
+./setup_and_run.sh --docker-down
+```
+
+### GPU Acceleration in Docker (Optional)
+By default, the containerized backend runs on CPU. If you have an NVIDIA GPU and want to run the neural models on CUDA inside Docker:
+1. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on your host system.
+2. Edit `docker-compose.yml` to uncomment the `deploy` configuration block under the `backend` service.
+3. Restart the containers using `./setup_and_run.sh --docker-up`.
+
+---
+
 ## Repository Architecture
 
 This main repository tracks the core orchestrator, simulation engine, backend server, and Web GUI. Cloned dependencies are decoupled and ignored via git rules to maintain a clean workspace:

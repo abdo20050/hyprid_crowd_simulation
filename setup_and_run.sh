@@ -177,6 +177,41 @@ run_frontend() {
     npm run dev
 }
 
+# 7. Docker Build phase
+docker_build() {
+    log_step "Building Docker images for frontend and backend..."
+    if ! command -v docker &> /dev/null; then
+        log_error "docker command not found. Please install Docker first."
+        exit 1
+    fi
+    docker compose build
+}
+
+# 8. Docker Up phase
+docker_up() {
+    log_step "Starting frontend and backend in Docker containers..."
+    if ! command -v docker &> /dev/null; then
+        log_error "docker command not found. Please install Docker first."
+        exit 1
+    fi
+    docker compose up -d
+    log_info "Containers started successfully!"
+    log_info "Frontend (GUI): http://localhost:5173"
+    log_info "Backend (API):   http://localhost:8000"
+    log_info "Use 'docker compose logs -f' to view runtime logs."
+}
+
+# 9. Docker Down phase
+docker_down() {
+    log_step "Stopping Docker containers..."
+    if ! command -v docker &> /dev/null; then
+        log_error "docker command not found. Please install Docker first."
+        exit 1
+    fi
+    docker compose down
+    log_info "Containers stopped."
+}
+
 # Print Script Usage Help
 show_help() {
     echo "Usage: ./setup_and_run.sh [OPTION]"
@@ -186,6 +221,9 @@ show_help() {
     echo "  --verify        Run the validation script and health-check"
     echo "  --run-backend   Start the FastAPI simulation backend server"
     echo "  --run-frontend  Start the React-Vite web GUI locally"
+    echo "  --docker-build  Build Docker images for both frontend and backend"
+    echo "  --docker-up     Run the application stack in detached Docker containers"
+    echo "  --docker-down   Stop and clean up running Docker containers"
     echo "  --help          Display this help text"
     echo ""
 }
@@ -211,6 +249,15 @@ main() {
             ;;
         --run-frontend)
             run_frontend
+            ;;
+        --docker-build)
+            docker_build
+            ;;
+        --docker-up)
+            docker_up
+            ;;
+        --docker-down)
+            docker_down
             ;;
         --help)
             show_help

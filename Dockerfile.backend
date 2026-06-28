@@ -1,0 +1,53 @@
+FROM python:3.10-slim-bookworm
+
+# Prevent Python from writing .pyc files and buffering stdout/stderr
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+# Install system compilation and runtime libraries
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    git \
+    libgl1-mesa-glx \
+    libglib2.0-0 \
+    libpng-dev \
+    libjpeg-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Set working directory
+WORKDIR /app
+
+# Clone the external repositories during the build process
+# (They are ignored in the main workspace git repository)
+RUN git clone https://github.com/zqyq/EnvSocial-Diff.git /app/EnvSocial-Diff && \
+    git clone https://github.com/habicrowd/habitat-lab.git /app/habicrowd-lab && \
+    git clone https://github.com/veupnea/CEDRL.git /app/CEDRL && \
+    git clone https://github.com/sybrenstuvel/Python-RVO2.git /app/Python-RVO2
+
+# Build and install Python-RVO2 C++ bindings
+WORKDIR /app/Python-RVO2
+RUN python setup.py build && python setup.py install
+
+# Return to /app
+WORKDIR /app
+
+# Upgrade pip and install build dependencies
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel Cython
+
+# Install scientific, deep learning and simulation packages
+# Note: Using default index will install PyTorch with CPU and CUDA runtime support.
+RUN pip install --no-cache-dir \
+    torch torchvision torchaudio \
+    numpy scipy networkx matplotlib pandas opencv-python Pillow \
+    diffusers transformers accelerate ftfy tensorboard uvicorn fastapi pydantic stable-baselines3 gymnasium
+
+# Copy core crowd synthesis package and server scripts
+COPY crowd_synthesis/ /app/crowd_synthesis/
+COPY backend_server.py verify_simulation.py generate_simulation_video.py /app/
+
+# Expose backend REST API port
+EXPOSE 8000
+
+# Start server
+CMD ["uvicorn", "backend_server:app", "--host", "0.0.0.0", "--port", "8000"]
