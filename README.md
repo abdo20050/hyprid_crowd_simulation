@@ -1,10 +1,10 @@
 # Hybrid Dual-Tier Crowd Simulation Framework
 
 A state-of-the-art Hybrid Dual-Tier Neural Crowd Simulator. It bridges high-fidelity, environment-conditioned learned pedestrian models with autonomous strategic anomalies and robotic visual navigation benchmarks by fusing:
-1. **EnvSocial-Diff (ICLR 2026)**: Neural social-physics diffusion for bulk crowd fillers.
-2. **CEDRL**: Example-driven reinforcement learning for strategic/anomalous policies.
-3. **HabiCrowd (UPL++)**: Learned human dynamics for visual navigation.
-4. **Optimal Reciprocal Collision Avoidance (ORCA/RVO2)**: Unified 2D collision space solver.
+1. **[EnvSocial-Diff (ICLR 2026)](https://arxiv.org/abs/2603.23874)**: Neural social-physics diffusion for bulk crowd fillers.
+2. **[CEDRL (Eurographics 2025)](https://arxiv.org/abs/2412.09459)**: Example-driven reinforcement learning for strategic/anomalous policies.
+3. **[HabiCrowd (UPL++)](https://arxiv.org/abs/2306.11377)**: Learned human dynamics for visual navigation.
+4. **[Optimal Reciprocal Collision Avoidance (ORCA/RVO2)](https://gamma.cs.unc.edu/ORCA/)**: Unified 2D collision space solver.
 
 ---
 
