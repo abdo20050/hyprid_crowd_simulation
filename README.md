@@ -124,7 +124,7 @@ Install compiler utilities, CMake, graphics development helper files, and system
 ```bash
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y build-essential cmake git curl python3-dev python3-pip \
-                    libgl1-mesa-glx libglib2.0-0 libpng-dev libjpeg-dev \
+                    libgl1 libglib2.0-0 libpng-dev libjpeg-dev \
                     libvulkan-dev libglfw3-dev
 ```
 

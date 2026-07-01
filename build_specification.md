@@ -59,7 +59,7 @@ git clone https://github.com/sybrenstuvel/Python-RVO2.git
 
 # Install build utilities, CMake, compilers, and graphics development helpers
 sudo apt install -y build-essential cmake git curl python3-dev python3-pip \
-                    libgl1-mesa-glx libglib2.0-0 libpng-dev libjpeg-dev \
+                    libgl1 libglib2.0-0 libpng-dev libjpeg-dev \
                     libvulkan-dev libglfw3-dev
 Step 2: Configure CUDA 12.4 inside WSLWSL leverages the Windows host GPU. Do not install raw NVIDIA graphics drivers inside WSL. Instead, install the development toolkit matching your Windows GPU driver:# Add NVIDIA's package repository for Ubuntu 24.04
 wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb

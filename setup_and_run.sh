@@ -72,7 +72,7 @@ setup_project() {
     log_info "Checking/Installing system dependencies (may prompt for sudo password)..."
     sudo apt update
     sudo apt install -y build-essential cmake git curl python3-dev python3-pip \
-                        libgl1-mesa-glx libglib2.0-0 libpng-dev libjpeg-dev \
+                        libgl1 libglib2.0-0 libpng-dev libjpeg-dev \
                         libvulkan-dev libglfw3-dev
 
     # Clone External Repositories if not present
