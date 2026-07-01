@@ -41,7 +41,7 @@ sim_config = {
     "cohesion_strength": 0.8,
     "current_group_id": 1,
     "group_spawn_counter": 0,
-    "anomaly_weights": [0.2, 0.2, 0.2, 0.2, 0.2],
+    "anomaly_weights": [0.17, 0.17, 0.16, 0.17, 0.17, 0.16],
 }
 
 # Abnormal state mapper
@@ -50,7 +50,8 @@ STATE_NAMES = {
     1: "Slowing Down",
     2: "Going Opposite",
     3: "Stopped Suddenly",
-    4: "Aggressive Charge"
+    4: "Aggressive Charge",
+    5: "Social Talking"
 }
 
 # Abnormal agent dynamic states (agent_id -> (state_index, elapsed_time))
@@ -80,6 +81,7 @@ class InitConfig(BaseModel):
     weight_going_opposite: float = 0.2
     weight_stopped_suddenly: float = 0.2
     weight_aggressive_charge: float = 0.2
+    weight_social_talking: float = 0.2
 
 class RegionConfig(BaseModel):
     x_min: float
@@ -91,6 +93,7 @@ class RegionConfig(BaseModel):
     weight_going_opposite: float = 0.2
     weight_stopped_suddenly: float = 0.2
     weight_aggressive_charge: float = 0.2
+    weight_social_talking: float = 0.2
 
 class StepRequest(BaseModel):
     regions: List[RegionConfig] = []
@@ -133,13 +136,14 @@ def initialize_sim(config: InitConfig):
             config.weight_slowing_down,
             config.weight_going_opposite,
             config.weight_stopped_suddenly,
-            config.weight_aggressive_charge
+            config.weight_aggressive_charge,
+            config.weight_social_talking
         ]
         w_sum = sum(weights)
         if w_sum > 0:
             sim_config["anomaly_weights"] = [w / w_sum for w in weights]
         else:
-            sim_config["anomaly_weights"] = [0.2, 0.2, 0.2, 0.2, 0.2]
+            sim_config["anomaly_weights"] = [1/6] * 6
         
         # 3. Instantiate simulator
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -205,7 +209,7 @@ def initialize_sim(config: InitConfig):
             simulator.agents.append(agent)
             
             # Start in a state selected based on parameterized anomaly weights
-            initial_state = int(np.random.choice([0, 1, 2, 3, 4], p=sim_config["anomaly_weights"]))
+            initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
             abnormal_states[next_id] = (initial_state, 0.0)
             agent_reactions[next_id] = "normal"
             
@@ -241,7 +245,7 @@ def step_sim(req: StepRequest = None):
                 if is_abnormal:
                     agent = CEDRLAgent(next_id, spawn_pos, goal_b, w_comp=1.0)
                     agent.target_speed = 1.2
-                    initial_state = int(np.random.choice([0, 1, 2, 3, 4], p=sim_config["anomaly_weights"]))
+                    initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
                     abnormal_states[next_id] = (initial_state, 0.0)
                     agent_reactions[next_id] = "normal"
                 else:
@@ -335,14 +339,34 @@ def step_sim(req: StepRequest = None):
                             in_region.weight_slowing_down,
                             in_region.weight_going_opposite,
                             in_region.weight_stopped_suddenly,
-                            in_region.weight_aggressive_charge
+                            in_region.weight_aggressive_charge,
+                            in_region.weight_social_talking
                         ]
                         w_sum = sum(weights)
                         if w_sum > 0:
                             p = [w / w_sum for w in weights]
                         else:
-                            p = [0.2, 0.2, 0.2, 0.2, 0.2]
-                        curr_state = int(np.random.choice([0, 1, 2, 3, 4], p=p))
+                            p = [1/6] * 6
+                        curr_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=p))
+                        
+                        # Special handling if state 5 (talking) is chosen
+                        if curr_state == 5:
+                            # Try to find a talking partner inside the region who is within 1.5m
+                            partner = None
+                            for other in simulator.agents:
+                                if other.id == agent.id or other.id in active_interactions:
+                                    continue
+                                if in_region.x_min <= other.pos[0] <= in_region.x_max and in_region.y_min <= other.pos[1] <= in_region.y_max:
+                                    if np.linalg.norm(agent.pos - other.pos) < 1.5:
+                                        partner = other
+                                        break
+                            if partner is not None:
+                                talk_timer = random.uniform(2.5, 5.0)
+                                active_interactions[agent.id] = {"type": "talking", "partner_id": partner.id, "timer": talk_timer}
+                                active_interactions[partner.id] = {"type": "talking", "partner_id": agent.id, "timer": talk_timer}
+                                # Force partner state to 5 (talking)
+                                abnormal_states[partner.id] = (5, 0.0)
+                                agent_reactions[partner.id] = "talking"
                     abnormal_states[agent.id] = (curr_state, elapsed)
                 else:
                     # Outside all regions, force to state 0 (Moving Normal)
@@ -364,64 +388,7 @@ def step_sim(req: StepRequest = None):
                         active_interactions[other.id] = {"type": "fighting", "partner_id": agent.id, "timer": 3.0}
                         break
                         
-        # 4b. Talking check: Two non-interacting, non-panicked agents within 1.2m (0.5% chance, no active cooldowns)
-        for i, agent in enumerate(simulator.agents):
-            if agent.id in active_interactions or agent.id in agent_cooldowns:
-                continue
-                
-            # Compute if agent is panicked (near an aggressive agent or an active fight)
-            is_panicked = False
-            for other in simulator.agents:
-                if isinstance(other, CEDRLAgent) and abnormal_states.get(other.id, (0, 0.0))[0] == 4:
-                    if np.linalg.norm(agent.pos - other.pos) < 3.5:
-                        is_panicked = True
-                        break
-            for fid, inter in active_interactions.items():
-                if inter["type"] == "fighting":
-                    f_agent = next((a for a in simulator.agents if a.id == fid), None)
-                    if f_agent and np.linalg.norm(agent.pos - f_agent.pos) < 3.5:
-                        is_panicked = True
-                        break
-                        
-            if is_panicked:
-                continue
-                
-            # If Tier 2, make sure they are not aggressive (state 4)
-            if isinstance(agent, CEDRLAgent) and abnormal_states.get(agent.id, (0, 0.0))[0] == 4:
-                continue
-                
-            for other in simulator.agents[i+1:]:
-                if other.id in active_interactions or other.id in agent_cooldowns:
-                    continue
-                    
-                # Check if other is panicked
-                other_panicked = False
-                for o2 in simulator.agents:
-                    if isinstance(o2, CEDRLAgent) and abnormal_states.get(o2.id, (0, 0.0))[0] == 4:
-                        if np.linalg.norm(other.pos - o2.pos) < 3.5:
-                            other_panicked = True
-                            break
-                for fid, inter in active_interactions.items():
-                    if inter["type"] == "fighting":
-                        f_agent = next((a for a in simulator.agents if a.id == fid), None)
-                        if f_agent and np.linalg.norm(other.pos - f_agent.pos) < 3.5:
-                            other_panicked = True
-                            break
-                            
-                if other_panicked:
-                    continue
-                    
-                # If other is Tier 2, make sure they are not aggressive (state 4)
-                if isinstance(other, CEDRLAgent) and abnormal_states.get(other.id, (0, 0.0))[0] == 4:
-                    continue
-                    
-                dist = np.linalg.norm(agent.pos - other.pos)
-                if dist < 1.2:
-                    if random.random() < 0.005: # Reduced probability to 0.5% per step
-                        talk_timer = random.uniform(2.5, 5.0) # Randomize talking duration
-                        active_interactions[agent.id] = {"type": "talking", "partner_id": other.id, "timer": talk_timer}
-                        active_interactions[other.id] = {"type": "talking", "partner_id": agent.id, "timer": talk_timer}
-                        break
+        # 4b. Talking check is now integrated as an anomaly state configuration.
                         
         # 5. Analyze and register psychological states for all agents
         for agent in simulator.agents:
@@ -547,6 +514,8 @@ def step_sim(req: StepRequest = None):
                         pref_vel = charge_dir_norm * 2.2
                     else:
                         pref_vel = goal_dir * 2.2
+                elif curr_state == 5:
+                    pref_vel = np.array([0.0, 0.0], dtype=np.float32)
                         
                 agent.apply_policy_action(np.array([0.0, 0.0]), dt)
                 simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)

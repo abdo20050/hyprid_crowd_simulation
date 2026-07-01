@@ -25,6 +25,7 @@ function App() {
   const [weightOpposite, setWeightOpposite] = useState(0.2);
   const [weightStopped, setWeightStopped] = useState(0.2);
   const [weightCharge, setWeightCharge] = useState(0.2);
+  const [weightTalking, setWeightTalking] = useState(0.2);
 
   // Anomaly Regions State
   const [isDrawingRegion, setIsDrawingRegion] = useState(false);
@@ -77,7 +78,8 @@ function App() {
           weight_slowing_down: weightSlowing,
           weight_going_opposite: weightOpposite,
           weight_stopped_suddenly: weightStopped,
-          weight_aggressive_charge: weightCharge
+          weight_aggressive_charge: weightCharge,
+          weight_social_talking: weightTalking
         })
       });
       if (!res.ok) throw new Error("Failed to initialize backend simulation.");
@@ -108,7 +110,8 @@ function App() {
             weight_slowing_down: r.weight_slowing_down,
             weight_going_opposite: r.weight_going_opposite,
             weight_stopped_suddenly: r.weight_stopped_suddenly,
-            weight_aggressive_charge: r.weight_aggressive_charge
+            weight_aggressive_charge: r.weight_aggressive_charge,
+            weight_social_talking: r.weight_social_talking
           }))
         })
       });
@@ -535,10 +538,11 @@ function App() {
         x_max: parseFloat(x_max.toFixed(2)),
         y_max: parseFloat(y_max.toFixed(2)),
         weight_moving_normal: 0.0, // Default to 0.0 inside anomaly region so anomalies are highly shown!
-        weight_slowing_down: 0.25,
-        weight_going_opposite: 0.25,
-        weight_stopped_suddenly: 0.25,
-        weight_aggressive_charge: 0.25
+        weight_slowing_down: 0.2,
+        weight_going_opposite: 0.2,
+        weight_stopped_suddenly: 0.2,
+        weight_aggressive_charge: 0.2,
+        weight_social_talking: 0.2
       };
 
       setAnomalyRegions(prev => [...prev, newRegion]);
@@ -702,6 +706,11 @@ function App() {
             <input type="range" min="0" max="1" step="0.1" value={weightCharge} onChange={e => setWeightCharge(Number(e.target.value))} />
           </div>
 
+          <div className="form-group">
+            <label>Social Talking Weight: <span>{weightTalking}</span></label>
+            <input type="range" min="0" max="1" step="0.1" value={weightTalking} onChange={e => setWeightTalking(Number(e.target.value))} />
+          </div>
+
           {selectedRegionId !== null && (
             <>
               <hr className="divider" />
@@ -755,6 +764,14 @@ function App() {
                       <input type="range" min="0" max="1" step="0.1" value={region.weight_aggressive_charge} onChange={e => {
                         const val = Number(e.target.value);
                         setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_aggressive_charge: val } : r));
+                      }} />
+                    </div>
+
+                    <div className="form-group">
+                      <label>Social Talking Weight: <span>{region.weight_social_talking}</span></label>
+                      <input type="range" min="0" max="1" step="0.1" value={region.weight_social_talking} onChange={e => {
+                        const val = Number(e.target.value);
+                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_social_talking: val } : r));
                       }} />
                     </div>
                   </div>
