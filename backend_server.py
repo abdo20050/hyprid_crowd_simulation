@@ -58,6 +58,8 @@ abnormal_states = {}
 agent_reactions = {}
 # Active social interactions (agent_id -> {"type": "fighting" | "talking", "partner_id": int, "timer": float})
 active_interactions = {}
+# Agent cooldowns to prevent talking loops (agent_id -> cooldown_remaining_seconds)
+agent_cooldowns = {}
 
 # Input Pydantic models
 class InitConfig(BaseModel):
@@ -83,13 +85,14 @@ class InjectAgentRequest(BaseModel):
 
 @app.post("/initialize")
 def initialize_sim(config: InitConfig):
-    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions
+    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns
     
     with sim_lock:
         # 1. Reset state registries
         abnormal_states.clear()
         agent_reactions.clear()
         active_interactions.clear()
+        agent_cooldowns.clear()
         
         # 2. Update config
         sim_config["emitter_active"] = config.emitter_active
@@ -175,7 +178,7 @@ def initialize_sim(config: InitConfig):
 
 @app.post("/step")
 def step_sim():
-    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions
+    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns
     
     if simulator is None:
         raise HTTPException(status_code=400, detail="Simulation not initialized. Call /initialize first.")
@@ -244,10 +247,22 @@ def step_sim():
             if inter:
                 partner_id = inter["partner_id"]
                 active_interactions.pop(partner_id, None)
+                
+                # Apply talking cooldown so they don't immediately start talking again
+                if inter["type"] == "talking":
+                    agent_cooldowns[agent_id] = 15.0 # 15 seconds cooldown
+                    agent_cooldowns[partner_id] = 15.0
+                
                 # Reset behavior state for any Tier 2 agents involved
                 for a in simulator.agents:
                     if a.id in [agent_id, partner_id] and isinstance(a, CEDRLAgent):
                         abnormal_states[a.id] = (0, 0.0) # Reset to moving normal
+                        
+        # Update active cooldown timers
+        for a_id in list(agent_cooldowns.keys()):
+            agent_cooldowns[a_id] -= dt
+            if agent_cooldowns[a_id] <= 0:
+                agent_cooldowns.pop(a_id, None)
                         
         # 3. Update abnormal agent behavior timers and state transitions
         for agent in simulator.agents:
@@ -283,9 +298,9 @@ def step_sim():
                         active_interactions[other.id] = {"type": "fighting", "partner_id": agent.id, "timer": 3.0}
                         break
                         
-        # 4b. Talking check: Two non-interacting, non-panicked agents within 1.2m (1.5% chance)
+        # 4b. Talking check: Two non-interacting, non-panicked agents within 1.2m (0.5% chance, no active cooldowns)
         for i, agent in enumerate(simulator.agents):
-            if agent.id in active_interactions:
+            if agent.id in active_interactions or agent.id in agent_cooldowns:
                 continue
                 
             # Compute if agent is panicked (near an aggressive agent or an active fight)
@@ -310,7 +325,7 @@ def step_sim():
                 continue
                 
             for other in simulator.agents[i+1:]:
-                if other.id in active_interactions:
+                if other.id in active_interactions or other.id in agent_cooldowns:
                     continue
                     
                 # Check if other is panicked
@@ -336,9 +351,10 @@ def step_sim():
                     
                 dist = np.linalg.norm(agent.pos - other.pos)
                 if dist < 1.2:
-                    if random.random() < 0.015:
-                        active_interactions[agent.id] = {"type": "talking", "partner_id": other.id, "timer": 4.0}
-                        active_interactions[other.id] = {"type": "talking", "partner_id": agent.id, "timer": 4.0}
+                    if random.random() < 0.005: # Reduced probability to 0.5% per step
+                        talk_timer = random.uniform(2.5, 5.0) # Randomize talking duration
+                        active_interactions[agent.id] = {"type": "talking", "partner_id": other.id, "timer": talk_timer}
+                        active_interactions[other.id] = {"type": "talking", "partner_id": agent.id, "timer": talk_timer}
                         break
                         
         # 5. Analyze and register psychological states for all agents
@@ -482,6 +498,35 @@ def step_sim():
             new_pos = simulator.rvo_solver.get_agent_position(agent.rvo_id)
             new_vel = simulator.rvo_solver.get_agent_velocity(agent.rvo_id)
             agent.update_kinematics(new_pos, new_vel)
+            
+        # 8b. Clean up agents that have reached the exit goal (disappear to save resources)
+        exit_pos = np.array([27.0, 15.0], dtype=np.float32)
+        remaining_agents = []
+        for agent in simulator.agents:
+            dist_exit = np.linalg.norm(agent.pos - exit_pos)
+            has_reached = (agent.pos[0] >= 26.5) or (dist_exit < 1.5)
+            
+            if has_reached:
+                # Teleport RVO body far away and disable preferred velocity
+                simulator.rvo_solver.set_agent_position(agent.rvo_id, np.array([9999.0, 9999.0], dtype=np.float32))
+                simulator.rvo_solver.set_pref_velocity(agent.rvo_id, np.array([0.0, 0.0], dtype=np.float32))
+                
+                # Clear active interactions if this agent was in one
+                if agent.id in active_interactions:
+                    inter = active_interactions.pop(agent.id)
+                    partner_id = inter["partner_id"]
+                    active_interactions.pop(partner_id, None)
+                    agent_reactions[partner_id] = "normal"
+                    agent_cooldowns[partner_id] = 8.0 # Put partner on talking cooldown
+                    
+                # Clean up states
+                abnormal_states.pop(agent.id, None)
+                agent_reactions.pop(agent.id, None)
+                agent_cooldowns.pop(agent.id, None)
+            else:
+                remaining_agents.append(agent)
+                
+        simulator.agents = remaining_agents
             
         # Override headings for talking agents to face each other
         for agent_id, inter in active_interactions.items():
