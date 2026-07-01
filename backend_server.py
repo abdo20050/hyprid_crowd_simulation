@@ -114,13 +114,19 @@ def initialize_sim(config: InitConfig):
         # Clear any default spawned agents
         simulator.agents = []
         
-        # Set corridor boundaries
-        # Top wall
-        simulator.spatial_ctx.add_obstacle_boundary(np.array([1.0, 20.0]), np.array([29.0, 20.0]))
-        simulator.rvo_solver.add_obstacle([(1.0, 20.0), (29.0, 20.0)])
-        # Bottom wall
-        simulator.spatial_ctx.add_obstacle_boundary(np.array([1.0, 10.0]), np.array([29.0, 10.0]))
-        simulator.rvo_solver.add_obstacle([(1.0, 10.0), (29.0, 10.0)])
+        # Set corridor boundaries (full enclosure to prevent escaping)
+        # Top solid block (Y: 20m to 30m)
+        simulator.spatial_ctx.add_obstacle_boundary(np.array([0.0, 20.0]), np.array([30.0, 20.0]))
+        simulator.rvo_solver.add_obstacle([(0.0, 20.0), (30.0, 20.0), (30.0, 30.0), (0.0, 30.0)])
+        
+        # Bottom solid block (Y: 0m to 10m)
+        simulator.spatial_ctx.add_obstacle_boundary(np.array([0.0, 10.0]), np.array([30.0, 10.0]))
+        simulator.rvo_solver.add_obstacle([(0.0, 0.0), (30.0, 0.0), (30.0, 10.0), (0.0, 10.0)])
+        
+        # Left end boundary block (X: 0m to 1.2m)
+        simulator.spatial_ctx.add_obstacle_boundary(np.array([1.2, 10.0]), np.array([1.2, 20.0]))
+        simulator.rvo_solver.add_obstacle([(0.0, 10.0), (1.2, 10.0), (1.2, 20.0), (0.0, 20.0)])
+        
         simulator.rvo_solver.process_obstacles()
         
         next_id = 0
