@@ -41,6 +41,7 @@ sim_config = {
     "cohesion_strength": 0.8,
     "current_group_id": 1,
     "group_spawn_counter": 0,
+    "anomaly_weights": [0.2, 0.2, 0.2, 0.2, 0.2],
 }
 
 # Abnormal state mapper
@@ -74,6 +75,11 @@ class InitConfig(BaseModel):
     grouping_ratio: float = 0.3
     group_size: int = 3
     cohesion_strength: float = 0.8
+    weight_moving_normal: float = 0.2
+    weight_slowing_down: float = 0.2
+    weight_going_opposite: float = 0.2
+    weight_stopped_suddenly: float = 0.2
+    weight_aggressive_charge: float = 0.2
 
 class InjectAgentRequest(BaseModel):
     x: float
@@ -106,6 +112,20 @@ def initialize_sim(config: InitConfig):
         sim_config["next_agent_id"] = 0
         sim_config["current_group_id"] = 1
         sim_config["group_spawn_counter"] = 0
+        
+        # Normalize and store anomaly type weights
+        weights = [
+            config.weight_moving_normal,
+            config.weight_slowing_down,
+            config.weight_going_opposite,
+            config.weight_stopped_suddenly,
+            config.weight_aggressive_charge
+        ]
+        w_sum = sum(weights)
+        if w_sum > 0:
+            sim_config["anomaly_weights"] = [w / w_sum for w in weights]
+        else:
+            sim_config["anomaly_weights"] = [0.2, 0.2, 0.2, 0.2, 0.2]
         
         # 3. Instantiate simulator
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -170,8 +190,8 @@ def initialize_sim(config: InitConfig):
             agent.rvo_id = rvo_idx
             simulator.agents.append(agent)
             
-            # Start in "Going Opposite" (state 2) or "Stopped" (state 3)
-            initial_state = random.choice([2, 3])
+            # Start in a state selected based on parameterized anomaly weights
+            initial_state = int(np.random.choice([0, 1, 2, 3, 4], p=sim_config["anomaly_weights"]))
             abnormal_states[next_id] = (initial_state, 0.0)
             agent_reactions[next_id] = "normal"
             
@@ -206,7 +226,8 @@ def step_sim():
                 if is_abnormal:
                     agent = CEDRLAgent(next_id, spawn_pos, goal_b, w_comp=1.0)
                     agent.target_speed = 1.2
-                    abnormal_states[next_id] = (0, 0.0) # Moving normal initially
+                    initial_state = int(np.random.choice([0, 1, 2, 3, 4], p=sim_config["anomaly_weights"]))
+                    abnormal_states[next_id] = (initial_state, 0.0)
                     agent_reactions[next_id] = "normal"
                 else:
                     agent = EnvDiffAgent(next_id, spawn_pos, goal_b)
@@ -285,7 +306,7 @@ def step_sim():
                 elapsed += dt
                 if elapsed >= 3.0:
                     elapsed = 0.0
-                    curr_state = np.random.choice([0, 1, 2, 3, 4])
+                    curr_state = int(np.random.choice([0, 1, 2, 3, 4], p=sim_config["anomaly_weights"]))
                 abnormal_states[agent.id] = (curr_state, elapsed)
                 
         # 4. Check for new interactions (Fighting & Talking)

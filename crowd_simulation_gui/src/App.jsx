@@ -19,6 +19,13 @@ function App() {
   const [groupSize, setGroupSize] = useState(3);
   const [cohesionStrength, setCohesionStrength] = useState(0.8);
 
+  // Anomaly State Distribution Ratios
+  const [weightNormal, setWeightNormal] = useState(0.2);
+  const [weightSlowing, setWeightSlowing] = useState(0.2);
+  const [weightOpposite, setWeightOpposite] = useState(0.2);
+  const [weightStopped, setWeightStopped] = useState(0.2);
+  const [weightCharge, setWeightCharge] = useState(0.2);
+
   // Live simulation states
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
@@ -58,7 +65,12 @@ function App() {
           num_initial_anomalies: numInitialAnomalies,
           grouping_ratio: groupingRatio,
           group_size: groupSize,
-          cohesion_strength: cohesionStrength
+          cohesion_strength: cohesionStrength,
+          weight_moving_normal: weightNormal,
+          weight_slowing_down: weightSlowing,
+          weight_going_opposite: weightOpposite,
+          weight_stopped_suddenly: weightStopped,
+          weight_aggressive_charge: weightCharge
         })
       });
       if (!res.ok) throw new Error("Failed to initialize backend simulation.");
@@ -506,6 +518,34 @@ function App() {
               <input type="checkbox" checked={emitterActive} onChange={e => setEmitterActive(e.target.checked)} />
               Emitter E_A Active
             </label>
+          </div>
+
+          <hr className="divider" />
+          <h3>Anomaly Ratios</h3>
+
+          <div className="form-group">
+            <label>Normal Path Weight: <span>{weightNormal}</span></label>
+            <input type="range" min="0" max="1" step="0.1" value={weightNormal} onChange={e => setWeightNormal(Number(e.target.value))} />
+          </div>
+
+          <div className="form-group">
+            <label>Slowing Down Weight: <span>{weightSlowing}</span></label>
+            <input type="range" min="0" max="1" step="0.1" value={weightSlowing} onChange={e => setWeightSlowing(Number(e.target.value))} />
+          </div>
+
+          <div className="form-group">
+            <label>Opposite Direction Weight: <span>{weightOpposite}</span></label>
+            <input type="range" min="0" max="1" step="0.1" value={weightOpposite} onChange={e => setWeightOpposite(Number(e.target.value))} />
+          </div>
+
+          <div className="form-group">
+            <label>Stopped Suddenly Weight: <span>{weightStopped}</span></label>
+            <input type="range" min="0" max="1" step="0.1" value={weightStopped} onChange={e => setWeightStopped(Number(e.target.value))} />
+          </div>
+
+          <div className="form-group">
+            <label>Aggressive Charge Weight: <span>{weightCharge}</span></label>
+            <input type="range" min="0" max="1" step="0.1" value={weightCharge} onChange={e => setWeightCharge(Number(e.target.value))} />
           </div>
 
           <button className="btn-primary w-full" onClick={initializeSim}>Reset & Initialize</button>
