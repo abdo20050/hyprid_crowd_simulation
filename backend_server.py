@@ -42,6 +42,10 @@ sim_config = {
     "current_group_id": 1,
     "group_spawn_counter": 0,
     "anomaly_weights": [0.17, 0.17, 0.16, 0.17, 0.17, 0.16],
+    "anomaly_grouping_ratio": 0.0,
+    "anomaly_group_size": 2,
+    "anomaly_current_group_id": 100,
+    "anomaly_group_spawn_counter": 0,
 }
 
 # Abnormal state mapper
@@ -76,6 +80,8 @@ class InitConfig(BaseModel):
     grouping_ratio: float = 0.3
     group_size: int = 3
     cohesion_strength: float = 0.8
+    anomaly_grouping_ratio: float = 0.0
+    anomaly_group_size: int = 2
     weight_moving_normal: float = 0.2
     weight_slowing_down: float = 0.2
     weight_going_opposite: float = 0.2
@@ -125,6 +131,10 @@ def initialize_sim(config: InitConfig):
         sim_config["grouping_ratio"] = config.grouping_ratio
         sim_config["group_size"] = config.group_size
         sim_config["cohesion_strength"] = config.cohesion_strength
+        sim_config["anomaly_grouping_ratio"] = config.anomaly_grouping_ratio
+        sim_config["anomaly_group_size"] = config.anomaly_group_size
+        sim_config["anomaly_current_group_id"] = 100
+        sim_config["anomaly_group_spawn_counter"] = 0
         sim_config["agents_spawned"] = 0
         sim_config["next_agent_id"] = 0
         sim_config["current_group_id"] = 1
@@ -198,12 +208,24 @@ def initialize_sim(config: InitConfig):
             
         sim_config["current_group_id"] = group_id_counter + 1
         
-        # Spawn initial anomalies
-        for _ in range(config.num_initial_anomalies):
+        # Spawn initial anomalies with group assignments if enabled
+        num_grouped_anom = int(config.num_initial_anomalies * config.anomaly_grouping_ratio)
+        anom_group_id_counter = 100
+        anom_grouped_count = 0
+        
+        for i in range(config.num_initial_anomalies):
             spawn_pos = np.array([np.random.uniform(15.0, 22.0), np.random.uniform(11.0, 19.0)], dtype=np.float32)
             goal_pos = np.array([3.0, 15.0], dtype=np.float32)
             
             agent = CEDRLAgent(next_id, spawn_pos, goal_pos, w_comp=1.0)
+            
+            if i < num_grouped_anom:
+                agent.group_id = anom_group_id_counter
+                anom_grouped_count += 1
+                if anom_grouped_count >= config.anomaly_group_size:
+                    anom_group_id_counter += 1
+                    anom_grouped_count = 0
+                    
             rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
             agent.rvo_id = rvo_idx
             simulator.agents.append(agent)
@@ -216,6 +238,7 @@ def initialize_sim(config: InitConfig):
             next_id += 1
             sim_config["agents_spawned"] += 1
             
+        sim_config["anomaly_current_group_id"] = anom_group_id_counter + 1
         sim_config["next_agent_id"] = next_id
         
         return {"status": "success", "message": "Simulation initialized", "num_agents": len(simulator.agents)}
@@ -248,6 +271,19 @@ def step_sim(req: StepRequest = None):
                     initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
                     abnormal_states[next_id] = (initial_state, 0.0)
                     agent_reactions[next_id] = "normal"
+                    
+                    # Group spawning logic for anomalies
+                    if sim_config["anomaly_group_spawn_counter"] > 0:
+                        agent.group_id = sim_config["anomaly_current_group_id"]
+                        sim_config["anomaly_group_spawn_counter"] -= 1
+                        if sim_config["anomaly_group_spawn_counter"] == 0:
+                            sim_config["anomaly_current_group_id"] += 1
+                    else:
+                        if random.random() < sim_config["anomaly_grouping_ratio"]:
+                            agent.group_id = sim_config["anomaly_current_group_id"]
+                            sim_config["anomaly_group_spawn_counter"] = sim_config["anomaly_group_size"] - 1
+                            if sim_config["anomaly_group_spawn_counter"] == 0:
+                                sim_config["anomaly_current_group_id"] += 1
                 else:
                     agent = EnvDiffAgent(next_id, spawn_pos, goal_b)
                     agent.target_speed = 1.6
@@ -517,6 +553,22 @@ def step_sim(req: StepRequest = None):
                 elif curr_state == 5:
                     pref_vel = np.array([0.0, 0.0], dtype=np.float32)
                         
+                # Apply group cohesion pull if grouped
+                if agent.group_id > 0:
+                    f_group = np.array([0.0, 0.0], dtype=np.float32)
+                    group_neighbors = 0
+                    for other in simulator.agents:
+                        if other.id != agent.id and other.group_id == agent.group_id:
+                            dot_val = np.clip(np.dot(agent.heading, other.heading), -1.0, 1.0)
+                            angle = np.degrees(np.arccos(dot_val))
+                            if angle < 30.0:
+                                f_group += (other.pos - agent.pos)
+                                group_neighbors += 1
+                    if group_neighbors > 0:
+                        f_group = (f_group / group_neighbors) * sim_config["cohesion_strength"]
+                        # Adjust preferred velocity to pull group members together
+                        pref_vel = pref_vel + f_group * 0.6
+                        
                 agent.apply_policy_action(np.array([0.0, 0.0]), dt)
                 simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)
                 
@@ -605,7 +657,7 @@ def step_sim(req: StepRequest = None):
                     "type": "anomaly",
                     "reaction": react_state,
                     "state": STATE_NAMES[curr_state],
-                    "group_id": 0
+                    "group_id": int(agent.group_id)
                 })
                 
         simulator.check_collisions()

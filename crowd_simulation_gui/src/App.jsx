@@ -19,6 +19,10 @@ function App() {
   const [groupSize, setGroupSize] = useState(3);
   const [cohesionStrength, setCohesionStrength] = useState(0.8);
 
+  // Smart Agent Grouping parameters
+  const [anomalyGroupingRatio, setAnomalyGroupingRatio] = useState(0.0);
+  const [anomalyGroupSize, setAnomalyGroupSize] = useState(2);
+
   // Anomaly State Distribution Ratios
   const [weightNormal, setWeightNormal] = useState(0.2);
   const [weightSlowing, setWeightSlowing] = useState(0.2);
@@ -74,6 +78,8 @@ function App() {
           grouping_ratio: groupingRatio,
           group_size: groupSize,
           cohesion_strength: cohesionStrength,
+          anomaly_grouping_ratio: anomalyGroupingRatio,
+          anomaly_group_size: anomalyGroupSize,
           weight_moving_normal: weightNormal,
           weight_slowing_down: weightSlowing,
           weight_going_opposite: weightOpposite,
@@ -669,6 +675,19 @@ function App() {
           <div className="form-group">
             <label>Cohesion Strength: <span>{cohesionStrength.toFixed(1)}</span></label>
             <input type="range" min="0.0" max="2.0" step="0.2" value={cohesionStrength} onChange={e => setCohesionStrength(Number(e.target.value))} />
+          </div>
+
+          <hr className="divider" />
+          <h3>Smart Agent Grouping</h3>
+
+          <div className="form-group">
+            <label>Anomaly Grouping Ratio: <span>{Math.round(anomalyGroupingRatio * 100)}%</span></label>
+            <input type="range" min="0.0" max="1.0" step="0.1" value={anomalyGroupingRatio} onChange={e => setAnomalyGroupingRatio(Number(e.target.value))} />
+          </div>
+
+          <div className="form-group">
+            <label>Anomaly Group Size: <span>{anomalyGroupSize}</span></label>
+            <input type="range" min="2" max="5" value={anomalyGroupSize} onChange={e => setAnomalyGroupSize(Number(e.target.value))} />
           </div>
 
           <div className="toggle-group">
