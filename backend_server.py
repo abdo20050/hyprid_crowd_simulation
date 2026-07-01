@@ -81,6 +81,20 @@ class InitConfig(BaseModel):
     weight_stopped_suddenly: float = 0.2
     weight_aggressive_charge: float = 0.2
 
+class RegionConfig(BaseModel):
+    x_min: float
+    y_min: float
+    x_max: float
+    y_max: float
+    weight_moving_normal: float = 0.2
+    weight_slowing_down: float = 0.2
+    weight_going_opposite: float = 0.2
+    weight_stopped_suddenly: float = 0.2
+    weight_aggressive_charge: float = 0.2
+
+class StepRequest(BaseModel):
+    regions: List[RegionConfig] = []
+
 class InjectAgentRequest(BaseModel):
     x: float
     y: float
@@ -203,8 +217,9 @@ def initialize_sim(config: InitConfig):
         return {"status": "success", "message": "Simulation initialized", "num_agents": len(simulator.agents)}
 
 @app.post("/step")
-def step_sim():
+def step_sim(req: StepRequest = None):
     global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns
+    regions = req.regions if req is not None else []
     
     if simulator is None:
         raise HTTPException(status_code=400, detail="Simulation not initialized. Call /initialize first.")
@@ -295,19 +310,43 @@ def step_sim():
         for agent in simulator.agents:
             agent.update_distraction_state(dt)
             if isinstance(agent, CEDRLAgent):
-                if agent.id not in abnormal_states:
-                    abnormal_states[agent.id] = (0, 0.0)
+                # Check if agent is inside any anomaly region
+                in_region = None
+                for r in regions:
+                    if r.x_min <= agent.pos[0] <= r.x_max and r.y_min <= agent.pos[1] <= r.y_max:
+                        in_region = r
+                        break
                 
-                # If currently fighting or talking, hold that state and don't change state automatically
-                if agent.id in active_interactions:
-                    continue
+                if in_region is not None:
+                    if agent.id not in abnormal_states:
+                        abnormal_states[agent.id] = (0, 0.0)
                     
-                curr_state, elapsed = abnormal_states[agent.id]
-                elapsed += dt
-                if elapsed >= 3.0:
-                    elapsed = 0.0
-                    curr_state = int(np.random.choice([0, 1, 2, 3, 4], p=sim_config["anomaly_weights"]))
-                abnormal_states[agent.id] = (curr_state, elapsed)
+                    # If currently fighting or talking, hold that state and don't change state automatically
+                    if agent.id in active_interactions:
+                        continue
+                        
+                    curr_state, elapsed = abnormal_states[agent.id]
+                    elapsed += dt
+                    # Transition if 3 seconds elapsed, OR if the agent was previously normal (0) but just entered a region
+                    if elapsed >= 3.0 or curr_state == 0:
+                        elapsed = 0.0
+                        weights = [
+                            in_region.weight_moving_normal,
+                            in_region.weight_slowing_down,
+                            in_region.weight_going_opposite,
+                            in_region.weight_stopped_suddenly,
+                            in_region.weight_aggressive_charge
+                        ]
+                        w_sum = sum(weights)
+                        if w_sum > 0:
+                            p = [w / w_sum for w in weights]
+                        else:
+                            p = [0.2, 0.2, 0.2, 0.2, 0.2]
+                        curr_state = int(np.random.choice([0, 1, 2, 3, 4], p=p))
+                    abnormal_states[agent.id] = (curr_state, elapsed)
+                else:
+                    # Outside all regions, force to state 0 (Moving Normal)
+                    abnormal_states[agent.id] = (0, 0.0)
                 
         # 4. Check for new interactions (Fighting & Talking)
         # 4a. Fighting check: Tier 2 (Aggressive, state 4) near any agent (< 0.8m)

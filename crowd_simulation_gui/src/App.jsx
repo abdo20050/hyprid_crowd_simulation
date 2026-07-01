@@ -26,6 +26,13 @@ function App() {
   const [weightStopped, setWeightStopped] = useState(0.2);
   const [weightCharge, setWeightCharge] = useState(0.2);
 
+  // Anomaly Regions State
+  const [isDrawingRegion, setIsDrawingRegion] = useState(false);
+  const [dragStart, setDragStart] = useState(null); // { x, y }
+  const [currentDragPos, setCurrentDragPos] = useState(null); // { x, y }
+  const [anomalyRegions, setAnomalyRegions] = useState([]); // array of regions
+  const [selectedRegionId, setSelectedRegionId] = useState(null);
+
   // Live simulation states
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
@@ -88,7 +95,23 @@ function App() {
   // Step simulation
   const stepSim = async () => {
     try {
-      const res = await fetch(`${BACKEND_URL}/step`, { method: 'POST' });
+      const res = await fetch(`${BACKEND_URL}/step`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          regions: anomalyRegions.map(r => ({
+            x_min: r.x_min,
+            y_min: r.y_min,
+            x_max: r.x_max,
+            y_max: r.y_max,
+            weight_moving_normal: r.weight_moving_normal,
+            weight_slowing_down: r.weight_slowing_down,
+            weight_going_opposite: r.weight_going_opposite,
+            weight_stopped_suddenly: r.weight_stopped_suddenly,
+            weight_aggressive_charge: r.weight_aggressive_charge
+          }))
+        })
+      });
       if (!res.ok) throw new Error("Step request failed.");
       const data = await res.json();
       
@@ -371,18 +394,50 @@ function App() {
       }
     });
 
-    // 8. Draw temporary placement marker for injection click
-    if (injectionCoords) {
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.4)';
-      ctx.beginPath();
-      ctx.arc(injectionCoords.x * scale, injectionCoords.y * scale, 0.35 * scale, 0, 2 * Math.PI);
-      ctx.fill();
+    // 9. Draw Anomaly Regions
+    anomalyRegions.forEach(region => {
+      const rx = region.x_min * scale;
+      const ry = region.y_min * scale;
+      const rw = (region.x_max - region.x_min) * scale;
+      const rh = (region.y_max - region.y_min) * scale;
+
+      const isSelected = selectedRegionId === region.id;
+
+      // Transparent soft red fill
+      ctx.fillStyle = isSelected ? 'rgba(239, 68, 68, 0.12)' : 'rgba(239, 68, 68, 0.05)';
+      ctx.fillRect(rx, ry, rw, rh);
+
+      // Dashed border line
+      ctx.strokeStyle = isSelected ? '#ef4444' : 'rgba(239, 68, 68, 0.5)';
+      ctx.lineWidth = isSelected ? 3 : 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+
+      // Label in the top-left corner
+      ctx.fillStyle = '#ef4444';
+      ctx.font = 'bold 9px Outfit';
+      ctx.fillText(`Anomaly Zone${isSelected ? ' (Selected)' : ''}`, rx + 5, ry + 12);
+    });
+
+    // 10. Draw active drag box if drawing is in progress
+    if (dragStart && currentDragPos) {
+      const rx = Math.min(dragStart.x, currentDragPos.x) * scale;
+      const ry = Math.min(dragStart.y, currentDragPos.y) * scale;
+      const rw = Math.abs(currentDragPos.x - dragStart.x) * scale;
+      const rh = Math.abs(currentDragPos.y - dragStart.y) * scale;
+
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.15)';
+      ctx.fillRect(rx, ry, rw, rh);
+
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 2;
-      ctx.stroke();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
     }
 
-  }, [agents, width, height, injectionCoords, selectedAgent]);
+  }, [agents, width, height, injectionCoords, selectedAgent, anomalyRegions, selectedRegionId, dragStart, currentDragPos]);
 
   const drawOOI = (ctx, x, y, radius, scale) => {
     ctx.strokeStyle = 'rgba(168, 85, 247, 0.3)';
@@ -400,13 +455,27 @@ function App() {
 
   // Canvas interactive clicks
   const handleCanvasClick = (e) => {
+    if (isDrawingRegion) return; // Ignore normal click events when drawing a region
+    
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const clickX = ((e.clientX - rect.left) / rect.width) * width;
     const clickY = ((e.clientY - rect.top) / rect.height) * height;
 
-    // First check if click selects an existing agent
+    // Check if click selects a region (click is inside x_min..x_max and y_min..y_max)
+    const clickedRegion = anomalyRegions.find(r => 
+      r.x_min <= clickX && clickX <= r.x_max && r.y_min <= clickY && clickY <= r.y_max
+    );
+
+    if (clickedRegion) {
+      setSelectedRegionId(clickedRegion.id);
+      setSelectedAgent(null);
+      setInjectionCoords(null);
+      return;
+    }
+
+    // Otherwise, check if click selects an existing agent
     const clickedAgent = agents.find(a => {
       const dist = Math.sqrt((a.x - clickX) ** 2 + (a.y - clickY) ** 2);
       return dist <= 0.6; // click tolerance
@@ -414,12 +483,26 @@ function App() {
 
     if (clickedAgent) {
       setSelectedAgent(clickedAgent);
+      setSelectedRegionId(null);
       setInjectionCoords(null);
     } else {
       // Otherwise prepare coordinate to inject disturber
       setInjectionCoords({ x: clickX, y: clickY });
       setSelectedAgent(null);
+      setSelectedRegionId(null);
     }
+  };
+
+  const handleCanvasMouseDown = (e) => {
+    if (!isDrawingRegion) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const clickX = ((e.clientX - rect.left) / rect.width) * width;
+    const clickY = ((e.clientY - rect.top) / rect.height) * height;
+
+    setDragStart({ x: clickX, y: clickY });
+    setCurrentDragPos({ x: clickX, y: clickY });
   };
 
   const handleCanvasMouseMove = (e) => {
@@ -429,6 +512,44 @@ function App() {
     const x = ((e.clientX - rect.left) / rect.width) * width;
     const y = ((e.clientY - rect.top) / rect.height) * height;
     setCursorPos({ x: parseFloat(x.toFixed(1)), y: parseFloat(y.toFixed(1)) });
+
+    if (isDrawingRegion && dragStart) {
+      setCurrentDragPos({ x, y });
+    }
+  };
+
+  const handleCanvasMouseUp = (e) => {
+    if (!isDrawingRegion || !dragStart || !currentDragPos) return;
+
+    const x_min = Math.min(dragStart.x, currentDragPos.x);
+    const x_max = Math.max(dragStart.x, currentDragPos.x);
+    const y_min = Math.min(dragStart.y, currentDragPos.y);
+    const y_max = Math.max(dragStart.y, currentDragPos.y);
+
+    // If box size is reasonable (e.g. at least 0.5 meters)
+    if (x_max - x_min > 0.5 && y_max - y_min > 0.5) {
+      const newRegion = {
+        id: Date.now(),
+        x_min: parseFloat(x_min.toFixed(2)),
+        y_min: parseFloat(y_min.toFixed(2)),
+        x_max: parseFloat(x_max.toFixed(2)),
+        y_max: parseFloat(y_max.toFixed(2)),
+        weight_moving_normal: 0.0, // Default to 0.0 inside anomaly region so anomalies are highly shown!
+        weight_slowing_down: 0.25,
+        weight_going_opposite: 0.25,
+        weight_stopped_suddenly: 0.25,
+        weight_aggressive_charge: 0.25
+      };
+
+      setAnomalyRegions(prev => [...prev, newRegion]);
+      setSelectedRegionId(newRegion.id);
+      setSelectedAgent(null);
+      setInjectionCoords(null);
+      setIsDrawingRegion(false); // Turn off drawing mode
+    }
+
+    setDragStart(null);
+    setCurrentDragPos(null);
   };
 
   // SVG Line Chart coordinates computation
@@ -455,6 +576,39 @@ function App() {
         </div>
         <p className="subtitle">Visualizing EnvSocial-Diff Generative Crowds vs. Parameterized CEDRL Strategic Anomalies & Interactions</p>
       </header>
+
+      {/* Dashboard Toolbar (Top controls) */}
+      <div className="dashboard-toolbar">
+        <div className="toolbar-section">
+          <h3>Simulation Status</h3>
+          <div className="status-metrics">
+            <span className="metric-tag">Step: <strong>{currentStep}</strong></span>
+            <span className="metric-tag">Time: <strong>{simTime.toFixed(1)}s</strong></span>
+            <span className="metric-tag">Collisions: <strong>{collisions}</strong></span>
+          </div>
+        </div>
+
+        <div className="toolbar-section controls">
+          <button className="btn-primary" onClick={initializeSim}>🔄 Reset & Initialize</button>
+          <button className={`btn-control ${isPlaying ? 'active' : ''}`} onClick={() => setIsPlaying(prev => !prev)}>
+            {isPlaying ? '⏸️ Pause' : '▶️ Play Sim'}
+          </button>
+          <button className="btn-control btn-secondary" onClick={stepSim} disabled={isPlaying}>
+            ⏭️ Single Step
+          </button>
+        </div>
+
+        <div className="toolbar-section options">
+          <button className={`btn-tool ${isDrawingRegion ? 'active' : ''}`} onClick={() => setIsDrawingRegion(!isDrawingRegion)}>
+            📐 Draw Anomaly Region
+          </button>
+          {anomalyRegions.length > 0 && (
+            <button className="btn-tool btn-danger" onClick={() => { setAnomalyRegions([]); setSelectedRegionId(null); }}>
+              🗑️ Clear Zones
+            </button>
+          )}
+        </div>
+      </div>
 
       {errorMessage && (
         <div className="error-banner">
@@ -548,19 +702,66 @@ function App() {
             <input type="range" min="0" max="1" step="0.1" value={weightCharge} onChange={e => setWeightCharge(Number(e.target.value))} />
           </div>
 
-          <button className="btn-primary w-full" onClick={initializeSim}>Reset & Initialize</button>
+          {selectedRegionId !== null && (
+            <>
+              <hr className="divider" />
+              <div className="selected-region-header">
+                <h3>Configure Zone</h3>
+                <button className="btn-danger btn-sm" onClick={() => {
+                  setAnomalyRegions(prev => prev.filter(r => r.id !== selectedRegionId));
+                  setSelectedRegionId(null);
+                }}>Delete Zone</button>
+              </div>
+              
+              {(() => {
+                const region = anomalyRegions.find(r => r.id === selectedRegionId);
+                if (!region) return null;
+                return (
+                  <div className="region-config-panel">
+                    <div className="form-group">
+                      <label>Normal Path Weight: <span>{region.weight_moving_normal}</span></label>
+                      <input type="range" min="0" max="1" step="0.1" value={region.weight_moving_normal} onChange={e => {
+                        const val = Number(e.target.value);
+                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_moving_normal: val } : r));
+                      }} />
+                    </div>
 
-          <hr className="divider" />
+                    <div className="form-group">
+                      <label>Slowing Down Weight: <span>{region.weight_slowing_down}</span></label>
+                      <input type="range" min="0" max="1" step="0.1" value={region.weight_slowing_down} onChange={e => {
+                        const val = Number(e.target.value);
+                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_slowing_down: val } : r));
+                      }} />
+                    </div>
 
-          <h3>Execution Controls</h3>
-          <div className="control-buttons">
-            <button className={`btn-control ${isPlaying ? 'active' : ''}`} onClick={() => setIsPlaying(prev => !prev)}>
-              {isPlaying ? '⏸️ Pause' : '▶️ Play Sim'}
-            </button>
-            <button className="btn-control btn-secondary" onClick={stepSim} disabled={isPlaying}>
-              ⏭️ Single Step
-            </button>
-          </div>
+                    <div className="form-group">
+                      <label>Opposite Direction Weight: <span>{region.weight_going_opposite}</span></label>
+                      <input type="range" min="0" max="1" step="0.1" value={region.weight_going_opposite} onChange={e => {
+                        const val = Number(e.target.value);
+                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_going_opposite: val } : r));
+                      }} />
+                    </div>
+
+                    <div className="form-group">
+                      <label>Stopped Suddenly Weight: <span>{region.weight_stopped_suddenly}</span></label>
+                      <input type="range" min="0" max="1" step="0.1" value={region.weight_stopped_suddenly} onChange={e => {
+                        const val = Number(e.target.value);
+                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_stopped_suddenly: val } : r));
+                      }} />
+                    </div>
+
+                    <div className="form-group">
+                      <label>Aggressive Charge Weight: <span>{region.weight_aggressive_charge}</span></label>
+                      <input type="range" min="0" max="1" step="0.1" value={region.weight_aggressive_charge} onChange={e => {
+                        const val = Number(e.target.value);
+                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_aggressive_charge: val } : r));
+                      }} />
+                    </div>
+                  </div>
+                );
+              })()}
+            </>
+          )}
         </section>
 
         {/* Middle Side: Simulation Viewer Canvas */}
@@ -582,8 +783,11 @@ function App() {
               ref={canvasRef} 
               width={600} 
               height={600} 
-              onClick={handleCanvasClick}
+              onMouseDown={handleCanvasMouseDown}
               onMouseMove={handleCanvasMouseMove}
+              onMouseUp={handleCanvasMouseUp}
+              onClick={handleCanvasClick}
+              style={{ cursor: isDrawingRegion ? 'crosshair' : 'default' }}
             />
           </div>
           <p className="canvas-tip">💡 Click inside corridor walls to select agents or inject disturbers. Shift-click groups to highlight cohesive group members.</p>
