@@ -160,16 +160,27 @@ function App() {
     return () => clearInterval(intervalRef.current);
   }, []);
 
-  // Simulator play/pause loop
+  // Simulator play/pause loop using recursive setTimeout to prevent request stacking
   useEffect(() => {
+    let active = true;
+    let timeoutId = null;
+
+    const loop = async () => {
+      if (!active) return;
+      await stepSim();
+      if (active) {
+        timeoutId = setTimeout(loop, 100); // Step every 100ms after previous step resolves
+      }
+    };
+
     if (isPlaying) {
-      intervalRef.current = setInterval(() => {
-        stepSim();
-      }, 100); // Step every 100ms
-    } else {
-      clearInterval(intervalRef.current);
+      loop();
     }
-    return () => clearInterval(intervalRef.current);
+
+    return () => {
+      active = false;
+      if (timeoutId) clearTimeout(timeoutId);
+    };
   }, [isPlaying]);
 
   // Render canvas graphics
@@ -503,7 +514,7 @@ function App() {
 
           <h3>Execution Controls</h3>
           <div className="control-buttons">
-            <button className={`btn-control ${isPlaying ? 'active' : ''}`} onClick={() => setIsPlaying(!isPlaying)}>
+            <button className={`btn-control ${isPlaying ? 'active' : ''}`} onClick={() => setIsPlaying(prev => !prev)}>
               {isPlaying ? '⏸️ Pause' : '▶️ Play Sim'}
             </button>
             <button className="btn-control btn-secondary" onClick={stepSim} disabled={isPlaying}>
