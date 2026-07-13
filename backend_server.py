@@ -71,6 +71,7 @@ agent_cooldowns = {}
 class InitConfig(BaseModel):
     width: float = 30.0
     height: float = 30.0
+    mode: str = "corridor"  # "corridor" or "umrah"
     emitter_active: bool = True
     spawn_interval: int = 4
     max_agents: int = 35
@@ -103,6 +104,7 @@ class RegionConfig(BaseModel):
 
 class StepRequest(BaseModel):
     regions: List[RegionConfig] = []
+    zone_grid: Optional[List[List[int]]] = None
 
 class InjectAgentRequest(BaseModel):
     x: float
@@ -112,9 +114,30 @@ class InjectAgentRequest(BaseModel):
     state_idx: int = 3 # default Stopped Suddenly
     w_comp: float = 1.0
 
+# Global sim mode & brushed grid zones (30x30 matrix)
+sim_mode = "corridor"
+zone_grid = [[0] * 30 for _ in range(30)]
+
+def set_tawaf_goal(agent, target_radius):
+    """Dynamically updates the agent's goal ahead on its Tawaf circle."""
+    r = agent.pos - np.array([15.0, 15.0])
+    d = np.linalg.norm(r)
+    if d < 1e-3:
+        r = np.array([0.1, 0.0])
+        d = 0.1
+    dir_radial = r / d
+    # Rotate by ~25 degrees (0.43 radians) counter-clockwise for target goal direction
+    cos_theta = np.cos(0.43)
+    sin_theta = np.sin(0.43)
+    rot_dir = np.array([
+        dir_radial[0] * cos_theta - dir_radial[1] * sin_theta,
+        dir_radial[0] * sin_theta + dir_radial[1] * cos_theta
+    ])
+    agent.goal = np.array([15.0, 15.0]) + target_radius * rot_dir
+
 @app.post("/initialize")
 def initialize_sim(config: InitConfig):
-    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns
+    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns, sim_mode, zone_grid
     
     with sim_lock:
         # 1. Reset state registries
@@ -155,98 +178,155 @@ def initialize_sim(config: InitConfig):
         else:
             sim_config["anomaly_weights"] = [1/6] * 6
         
-        # 3. Instantiate simulator
+        # 3. Instantiate simulator in selected mode
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        simulator = CrowdSimulator(width=config.width, height=config.height, dt=0.1, device=device)
+        simulator = CrowdSimulator(width=config.width, height=config.height, dt=0.1, device=device, mode=sim_mode)
+        
+        # Reset zone grid
+        zone_grid = [[0] * 30 for _ in range(30)]
         
         # Clear any default spawned agents
         simulator.agents = []
-        
-        # Set corridor boundaries (full enclosure to prevent escaping)
-        # Top solid block (Y: 20m to 30m)
-        simulator.spatial_ctx.add_obstacle_boundary(np.array([0.0, 20.0]), np.array([30.0, 20.0]))
-        simulator.rvo_solver.add_obstacle([(0.0, 20.0), (30.0, 20.0), (30.0, 30.0), (0.0, 30.0)])
-        
-        # Bottom solid block (Y: 0m to 10m)
-        simulator.spatial_ctx.add_obstacle_boundary(np.array([0.0, 10.0]), np.array([30.0, 10.0]))
-        simulator.rvo_solver.add_obstacle([(0.0, 0.0), (30.0, 0.0), (30.0, 10.0), (0.0, 10.0)])
-        
-        # Left end boundary block (X: 0m to 1.2m)
-        simulator.spatial_ctx.add_obstacle_boundary(np.array([1.2, 10.0]), np.array([1.2, 20.0]))
-        simulator.rvo_solver.add_obstacle([(0.0, 10.0), (1.2, 10.0), (1.2, 20.0), (0.0, 20.0)])
-        
-        simulator.rvo_solver.process_obstacles()
-        
         next_id = 0
         
-        # Spawn initial fillers with grouping assignments
-        num_grouped = int(config.num_initial_fillers * config.grouping_ratio)
-        group_id_counter = 1
-        grouped_count = 0
-        
-        for i in range(config.num_initial_fillers):
-            spawn_pos = np.array([np.random.uniform(4.0, 12.0), np.random.uniform(11.0, 19.0)], dtype=np.float32)
-            goal_pos = np.array([27.0, np.random.uniform(11.0, 19.0)], dtype=np.float32)
+        if sim_mode == "umrah":
+            # Spawn initial fillers for Umrah (Tawaf circulation)
+            for i in range(config.num_initial_fillers):
+                spawn_angle = random.uniform(0, 2 * np.pi)
+                target_radius = random.uniform(4.5, 13.0)
+                spawn_pos = np.array([
+                    15.0 + target_radius * np.cos(spawn_angle),
+                    15.0 + target_radius * np.sin(spawn_angle)
+                ], dtype=np.float32)
+                
+                agent = EnvDiffAgent(next_id, spawn_pos, spawn_pos)
+                agent.cohesion_scale = config.cohesion_strength
+                agent.target_radius = target_radius
+                set_tawaf_goal(agent, target_radius)
+                
+                rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+                agent.rvo_id = rvo_idx
+                simulator.agents.append(agent)
+                
+                agent_reactions[next_id] = "normal"
+                next_id += 1
+                sim_config["agents_spawned"] += 1
+                
+            sim_config["current_group_id"] = 1
             
-            agent = EnvDiffAgent(next_id, spawn_pos, goal_pos)
-            agent.cohesion_scale = config.cohesion_strength
+            # Spawn initial anomalies for Umrah (Tawaf circulation)
+            for i in range(config.num_initial_anomalies):
+                spawn_angle = random.uniform(0, 2 * np.pi)
+                target_radius = random.uniform(4.5, 13.0)
+                spawn_pos = np.array([
+                    15.0 + target_radius * np.cos(spawn_angle),
+                    15.0 + target_radius * np.sin(spawn_angle)
+                ], dtype=np.float32)
+                
+                agent = CEDRLAgent(next_id, spawn_pos, spawn_pos, w_comp=1.0)
+                agent.target_radius = target_radius
+                set_tawaf_goal(agent, target_radius)
+                
+                rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+                agent.rvo_id = rvo_idx
+                simulator.agents.append(agent)
+                
+                # Start in a state selected based on parameterized anomaly weights
+                initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
+                abnormal_states[next_id] = (initial_state, 0.0)
+                agent_reactions[next_id] = "normal"
+                
+                next_id += 1
+                sim_config["agents_spawned"] += 1
+                
+            sim_config["anomaly_current_group_id"] = 100
+        else:
+            # Set corridor boundaries (full enclosure to prevent escaping)
+            # Top solid block (Y: 20m to 30m)
+            simulator.spatial_ctx.add_obstacle_boundary(np.array([0.0, 20.0]), np.array([30.0, 20.0]))
+            simulator.rvo_solver.add_obstacle([(0.0, 20.0), (30.0, 20.0), (30.0, 30.0), (0.0, 30.0)])
             
-            if i < num_grouped:
-                agent.group_id = group_id_counter
-                grouped_count += 1
-                if grouped_count >= config.group_size:
-                    group_id_counter += 1
-                    grouped_count = 0
-                    
-            rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
-            agent.rvo_id = rvo_idx
-            simulator.agents.append(agent)
+            # Bottom solid block (Y: 0m to 10m)
+            simulator.spatial_ctx.add_obstacle_boundary(np.array([0.0, 10.0]), np.array([30.0, 10.0]))
+            simulator.rvo_solver.add_obstacle([(0.0, 0.0), (30.0, 0.0), (30.0, 10.0), (0.0, 10.0)])
             
-            agent_reactions[next_id] = "normal"
-            next_id += 1
-            sim_config["agents_spawned"] += 1
+            # Left end boundary block (X: 0m to 1.2m)
+            simulator.spatial_ctx.add_obstacle_boundary(np.array([1.2, 10.0]), np.array([1.2, 20.0]))
+            simulator.rvo_solver.add_obstacle([(0.0, 10.0), (1.2, 10.0), (1.2, 20.0), (0.0, 20.0)])
             
-        sim_config["current_group_id"] = group_id_counter + 1
-        
-        # Spawn initial anomalies with group assignments if enabled
-        num_grouped_anom = int(config.num_initial_anomalies * config.anomaly_grouping_ratio)
-        anom_group_id_counter = 100
-        anom_grouped_count = 0
-        
-        for i in range(config.num_initial_anomalies):
-            spawn_pos = np.array([np.random.uniform(15.0, 22.0), np.random.uniform(11.0, 19.0)], dtype=np.float32)
-            goal_pos = np.array([3.0, 15.0], dtype=np.float32)
+            simulator.rvo_solver.process_obstacles()
             
-            agent = CEDRLAgent(next_id, spawn_pos, goal_pos, w_comp=1.0)
+            # Spawn initial fillers with grouping assignments
+            num_grouped = int(config.num_initial_fillers * config.grouping_ratio)
+            group_id_counter = 1
+            grouped_count = 0
             
-            if i < num_grouped_anom:
-                agent.group_id = anom_group_id_counter
-                anom_grouped_count += 1
-                if anom_grouped_count >= config.anomaly_group_size:
-                    anom_group_id_counter += 1
-                    anom_grouped_count = 0
-                    
-            rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
-            agent.rvo_id = rvo_idx
-            simulator.agents.append(agent)
+            for i in range(config.num_initial_fillers):
+                spawn_pos = np.array([np.random.uniform(4.0, 12.0), np.random.uniform(11.0, 19.0)], dtype=np.float32)
+                goal_pos = np.array([27.0, np.random.uniform(11.0, 19.0)], dtype=np.float32)
+                
+                agent = EnvDiffAgent(next_id, spawn_pos, goal_pos)
+                agent.cohesion_scale = config.cohesion_strength
+                
+                if i < num_grouped:
+                    agent.group_id = group_id_counter
+                    grouped_count += 1
+                    if grouped_count >= config.group_size:
+                        group_id_counter += 1
+                        grouped_count = 0
+                        
+                rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+                agent.rvo_id = rvo_idx
+                simulator.agents.append(agent)
+                
+                agent_reactions[next_id] = "normal"
+                next_id += 1
+                sim_config["agents_spawned"] += 1
+                
+            sim_config["current_group_id"] = group_id_counter + 1
             
-            # Start in a state selected based on parameterized anomaly weights
-            initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
-            abnormal_states[next_id] = (initial_state, 0.0)
-            agent_reactions[next_id] = "normal"
+            # Spawn initial anomalies with group assignments if enabled
+            num_grouped_anom = int(config.num_initial_anomalies * config.anomaly_grouping_ratio)
+            anom_group_id_counter = 100
+            anom_grouped_count = 0
             
-            next_id += 1
-            sim_config["agents_spawned"] += 1
-            
-        sim_config["anomaly_current_group_id"] = anom_group_id_counter + 1
+            for i in range(config.num_initial_anomalies):
+                spawn_pos = np.array([np.random.uniform(15.0, 22.0), np.random.uniform(11.0, 19.0)], dtype=np.float32)
+                goal_pos = np.array([3.0, 15.0], dtype=np.float32)
+                
+                agent = CEDRLAgent(next_id, spawn_pos, goal_pos, w_comp=1.0)
+                
+                if i < num_grouped_anom:
+                    agent.group_id = anom_group_id_counter
+                    anom_grouped_count += 1
+                    if anom_grouped_count >= config.anomaly_group_size:
+                        anom_group_id_counter += 1
+                        anom_grouped_count = 0
+                        
+                rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
+                agent.rvo_id = rvo_idx
+                simulator.agents.append(agent)
+                
+                # Start in a state selected based on parameterized anomaly weights
+                initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
+                abnormal_states[next_id] = (initial_state, 0.0)
+                agent_reactions[next_id] = "normal"
+                
+                next_id += 1
+                sim_config["agents_spawned"] += 1
+                
+            sim_config["anomaly_current_group_id"] = anom_group_id_counter + 1
         sim_config["next_agent_id"] = next_id
         
         return {"status": "success", "message": "Simulation initialized", "num_agents": len(simulator.agents)}
 
 @app.post("/step")
 def step_sim(req: StepRequest = None):
-    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns
+    global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns, sim_mode, zone_grid
     regions = req.regions if req is not None else []
+    
+    if req is not None and req.zone_grid is not None:
+        zone_grid = req.zone_grid
     
     if simulator is None:
         raise HTTPException(status_code=400, detail="Simulation not initialized. Call /initialize first.")
@@ -254,56 +334,80 @@ def step_sim(req: StepRequest = None):
     with sim_lock:
         dt = simulator.dt
         
-        # 1. Emitter logic at Point A (3.0, 15.0)
+        # 1. Emitter logic
         if sim_config["emitter_active"] and len(simulator.agents) < sim_config["max_agents"]:
             if simulator.step_count % sim_config["spawn_interval"] == 0:
-                spawn_y = 15.0 + np.random.uniform(-1.5, 1.5)
-                spawn_pos = np.array([3.0, spawn_y], dtype=np.float32)
-                goal_b = np.array([27.0, 15.0], dtype=np.float32)
-                
-                # Determine type
                 is_abnormal = (random.random() < sim_config["disturber_ratio"])
                 next_id = sim_config["next_agent_id"]
                 
-                if is_abnormal:
-                    agent = CEDRLAgent(next_id, spawn_pos, goal_b, w_comp=1.0)
-                    agent.target_speed = 1.2
-                    initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
-                    abnormal_states[next_id] = (initial_state, 0.0)
-                    agent_reactions[next_id] = "normal"
+                if sim_mode == "umrah":
+                    # Spawn in Tawaf concentric ring
+                    spawn_angle = random.uniform(0, 2 * np.pi)
+                    target_radius = random.uniform(4.5, 13.0)
+                    spawn_pos = np.array([
+                        15.0 + target_radius * np.cos(spawn_angle),
+                        15.0 + target_radius * np.sin(spawn_angle)
+                    ], dtype=np.float32)
                     
-                    # Group spawning logic for anomalies
-                    if sim_config["anomaly_group_spawn_counter"] > 0:
-                        agent.group_id = sim_config["anomaly_current_group_id"]
-                        sim_config["anomaly_group_spawn_counter"] -= 1
-                        if sim_config["anomaly_group_spawn_counter"] == 0:
-                            sim_config["anomaly_current_group_id"] += 1
+                    if is_abnormal:
+                        agent = CEDRLAgent(next_id, spawn_pos, spawn_pos, w_comp=1.0)
+                        agent.target_speed = 1.2
+                        initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
+                        abnormal_states[next_id] = (initial_state, 0.0)
+                        agent_reactions[next_id] = "normal"
                     else:
-                        if random.random() < sim_config["anomaly_grouping_ratio"]:
+                        agent = EnvDiffAgent(next_id, spawn_pos, spawn_pos)
+                        agent.target_speed = 1.6
+                        agent.cohesion_scale = sim_config["cohesion_strength"]
+                        agent_reactions[next_id] = "normal"
+                        
+                    agent.target_radius = target_radius
+                    set_tawaf_goal(agent, target_radius)
+                else:
+                    # Corridor emitter logic
+                    spawn_y = 15.0 + np.random.uniform(-1.5, 1.5)
+                    spawn_pos = np.array([3.0, spawn_y], dtype=np.float32)
+                    goal_b = np.array([27.0, 15.0], dtype=np.float32)
+                    
+                    if is_abnormal:
+                        agent = CEDRLAgent(next_id, spawn_pos, goal_b, w_comp=1.0)
+                        agent.target_speed = 1.2
+                        initial_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=sim_config["anomaly_weights"]))
+                        abnormal_states[next_id] = (initial_state, 0.0)
+                        agent_reactions[next_id] = "normal"
+                        
+                        # Group spawning logic for anomalies
+                        if sim_config["anomaly_group_spawn_counter"] > 0:
                             agent.group_id = sim_config["anomaly_current_group_id"]
-                            sim_config["anomaly_group_spawn_counter"] = sim_config["anomaly_group_size"] - 1
+                            sim_config["anomaly_group_spawn_counter"] -= 1
                             if sim_config["anomaly_group_spawn_counter"] == 0:
                                 sim_config["anomaly_current_group_id"] += 1
-                else:
-                    agent = EnvDiffAgent(next_id, spawn_pos, goal_b)
-                    agent.target_speed = 1.6
-                    agent.cohesion_scale = sim_config["cohesion_strength"]
-                    
-                    # Group spawning logic: members spawned in succession to stay close
-                    if sim_config["group_spawn_counter"] > 0:
-                        agent.group_id = sim_config["current_group_id"]
-                        sim_config["group_spawn_counter"] -= 1
-                        if sim_config["group_spawn_counter"] == 0:
-                            sim_config["current_group_id"] += 1
+                        else:
+                            if random.random() < sim_config["anomaly_grouping_ratio"]:
+                                agent.group_id = sim_config["anomaly_current_group_id"]
+                                sim_config["anomaly_group_spawn_counter"] = sim_config["anomaly_group_size"] - 1
+                                if sim_config["anomaly_group_spawn_counter"] == 0:
+                                    sim_config["anomaly_current_group_id"] += 1
                     else:
-                        if random.random() < sim_config["grouping_ratio"]:
+                        agent = EnvDiffAgent(next_id, spawn_pos, goal_b)
+                        agent.target_speed = 1.6
+                        agent.cohesion_scale = sim_config["cohesion_strength"]
+                        
+                        # Group spawning logic: members spawned in succession to stay close
+                        if sim_config["group_spawn_counter"] > 0:
                             agent.group_id = sim_config["current_group_id"]
-                            sim_config["group_spawn_counter"] = sim_config["group_size"] - 1
+                            sim_config["group_spawn_counter"] -= 1
                             if sim_config["group_spawn_counter"] == 0:
                                 sim_config["current_group_id"] += 1
-                                
-                    agent_reactions[next_id] = "normal"
-                    
+                        else:
+                            if random.random() < sim_config["grouping_ratio"]:
+                                agent.group_id = sim_config["current_group_id"]
+                                sim_config["group_spawn_counter"] = sim_config["group_size"] - 1
+                                if sim_config["group_spawn_counter"] == 0:
+                                    sim_config["current_group_id"] += 1
+                                    
+                        agent_reactions[next_id] = "normal"
+                        
                 rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
                 agent.rvo_id = rvo_idx
                 simulator.agents.append(agent)
@@ -350,14 +454,54 @@ def step_sim(req: StepRequest = None):
         for agent in simulator.agents:
             agent.update_distraction_state(dt)
             if isinstance(agent, CEDRLAgent):
-                # Check if agent is inside any anomaly region
-                in_region = None
-                for r in regions:
-                    if r.x_min <= agent.pos[0] <= r.x_max and r.y_min <= agent.pos[1] <= r.y_max:
-                        in_region = r
-                        break
+                # Check brushed grid first
+                col = int(agent.pos[0])
+                row = int(agent.pos[1])
+                is_in_brushed_abnormal = False
+                if 0 <= col < 30 and 0 <= row < 30:
+                    if zone_grid and zone_grid[row][col] == 1:
+                        is_in_brushed_abnormal = True
                 
-                if in_region is not None:
+                # Check if agent is inside any anomaly region (rectangle)
+                in_region = None
+                if not is_in_brushed_abnormal:
+                    for r in regions:
+                        if r.x_min <= agent.pos[0] <= r.x_max and r.y_min <= agent.pos[1] <= r.y_max:
+                            in_region = r
+                            break
+                
+                if is_in_brushed_abnormal:
+                    if agent.id not in abnormal_states:
+                        abnormal_states[agent.id] = (0, 0.0)
+                    if agent.id in active_interactions:
+                        continue
+                    curr_state, elapsed = abnormal_states[agent.id]
+                    elapsed += dt
+                    if elapsed >= 3.0 or curr_state == 0:
+                        elapsed = 0.0
+                        p = sim_config["anomaly_weights"]
+                        curr_state = int(np.random.choice([0, 1, 2, 3, 4, 5], p=p))
+                        
+                        # Special handling if state 5 (talking) is chosen
+                        if curr_state == 5:
+                            partner = None
+                            for other in simulator.agents:
+                                if other.id == agent.id or other.id in active_interactions:
+                                    continue
+                                o_col = int(other.pos[0])
+                                o_row = int(other.pos[1])
+                                if 0 <= o_col < 30 and 0 <= o_row < 30 and zone_grid and zone_grid[o_row][o_col] == 1:
+                                    if np.linalg.norm(agent.pos - other.pos) < 1.5:
+                                        partner = other
+                                        break
+                            if partner is not None:
+                                talk_timer = random.uniform(2.5, 5.0)
+                                active_interactions[agent.id] = {"type": "talking", "partner_id": partner.id, "timer": talk_timer}
+                                active_interactions[partner.id] = {"type": "talking", "partner_id": agent.id, "timer": talk_timer}
+                                abnormal_states[partner.id] = (5, 0.0)
+                                agent_reactions[partner.id] = "talking"
+                    abnormal_states[agent.id] = (curr_state, elapsed)
+                elif in_region is not None:
                     if agent.id not in abnormal_states:
                         abnormal_states[agent.id] = (0, 0.0)
                     
@@ -465,6 +609,12 @@ def step_sim(req: StepRequest = None):
                 # Abnormal agents not interacting are in normal reaction state
                 agent_reactions[agent.id] = "normal"
                 
+        # Update dynamic goals for Umrah/Tawaf
+        if sim_mode == "umrah":
+            for agent in simulator.agents:
+                target_radius = getattr(agent, "target_radius", 8.0)
+                set_tawaf_goal(agent, target_radius)
+
         # 6. Compute preferred velocities incorporating psychological states and interactions
         for agent in simulator.agents:
             reaction = agent_reactions.get(agent.id, "normal")
@@ -518,11 +668,24 @@ def step_sim(req: StepRequest = None):
                     pref_vel = (agent.heading * 0.8) + (perp_dir * steer_side * 1.0)
                     pref_vel = (pref_vel / np.linalg.norm(pref_vel)) * 1.1 # slow avoid
                     
+                # Apply speed factors from brushed grid
+                col = int(agent.pos[0])
+                row = int(agent.pos[1])
+                if 0 <= col < 30 and 0 <= row < 30 and zone_grid:
+                    cell_type = zone_grid[row][col]
+                    if cell_type == 2:   # Wait
+                        pref_vel = pref_vel * 0.1
+                    elif cell_type == 3: # Slow
+                        pref_vel = pref_vel * 0.5
+                    elif cell_type == 4: # Fast
+                        pref_vel = pref_vel * 1.5
+                        
                 simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)
                 
             elif isinstance(agent, CEDRLAgent):
                 curr_state, _ = abnormal_states.get(agent.id, (0, 0.0))
-                goal_b = np.array([27.0, 15.0], dtype=np.float32)
+                # Support dynamic agent goal in umrah mode
+                goal_b = agent.goal if hasattr(agent, "goal") else np.array([27.0, 15.0], dtype=np.float32)
                 to_goal = goal_b - agent.pos
                 dist_goal = np.linalg.norm(to_goal)
                 goal_dir = to_goal / dist_goal if dist_goal > 1e-4 else np.array([1.0, 0.0])
@@ -570,6 +733,19 @@ def step_sim(req: StepRequest = None):
                         pref_vel = pref_vel + f_group * 0.6
                         
                 agent.apply_policy_action(np.array([0.0, 0.0]), dt)
+                
+                # Apply speed factors from brushed grid
+                col = int(agent.pos[0])
+                row = int(agent.pos[1])
+                if 0 <= col < 30 and 0 <= row < 30 and zone_grid:
+                    cell_type = zone_grid[row][col]
+                    if cell_type == 2:   # Wait
+                        pref_vel = pref_vel * 0.1
+                    elif cell_type == 3: # Slow
+                        pref_vel = pref_vel * 0.5
+                    elif cell_type == 4: # Fast
+                        pref_vel = pref_vel * 1.5
+
                 simulator.rvo_solver.set_pref_velocity(agent.rvo_id, pref_vel)
                 
         # 7. RVO physics updates
@@ -587,33 +763,34 @@ def step_sim(req: StepRequest = None):
             agent.update_kinematics(new_pos, new_vel)
             
         # 8b. Clean up agents that have reached the exit goal (disappear to save resources)
-        exit_pos = np.array([27.0, 15.0], dtype=np.float32)
-        remaining_agents = []
-        for agent in simulator.agents:
-            dist_exit = np.linalg.norm(agent.pos - exit_pos)
-            has_reached = (agent.pos[0] >= 26.5) or (dist_exit < 1.5)
-            
-            if has_reached:
-                # Teleport RVO body far away and disable preferred velocity
-                simulator.rvo_solver.set_agent_position(agent.rvo_id, np.array([9999.0, 9999.0], dtype=np.float32))
-                simulator.rvo_solver.set_pref_velocity(agent.rvo_id, np.array([0.0, 0.0], dtype=np.float32))
+        if sim_mode != "umrah":
+            exit_pos = np.array([27.0, 15.0], dtype=np.float32)
+            remaining_agents = []
+            for agent in simulator.agents:
+                dist_exit = np.linalg.norm(agent.pos - exit_pos)
+                has_reached = (agent.pos[0] >= 26.5) or (dist_exit < 1.5)
                 
-                # Clear active interactions if this agent was in one
-                if agent.id in active_interactions:
-                    inter = active_interactions.pop(agent.id)
-                    partner_id = inter["partner_id"]
-                    active_interactions.pop(partner_id, None)
-                    agent_reactions[partner_id] = "normal"
-                    agent_cooldowns[partner_id] = 8.0 # Put partner on talking cooldown
+                if has_reached:
+                    # Teleport RVO body far away and disable preferred velocity
+                    simulator.rvo_solver.set_agent_position(agent.rvo_id, np.array([9999.0, 9999.0], dtype=np.float32))
+                    simulator.rvo_solver.set_pref_velocity(agent.rvo_id, np.array([0.0, 0.0], dtype=np.float32))
                     
-                # Clean up states
-                abnormal_states.pop(agent.id, None)
-                agent_reactions.pop(agent.id, None)
-                agent_cooldowns.pop(agent.id, None)
-            else:
-                remaining_agents.append(agent)
-                
-        simulator.agents = remaining_agents
+                    # Clear active interactions if this agent was in one
+                    if agent.id in active_interactions:
+                        inter = active_interactions.pop(agent.id)
+                        partner_id = inter["partner_id"]
+                        active_interactions.pop(partner_id, None)
+                        agent_reactions[partner_id] = "normal"
+                        agent_cooldowns[partner_id] = 8.0 # Put partner on talking cooldown
+                        
+                    # Clean up states
+                    abnormal_states.pop(agent.id, None)
+                    agent_reactions.pop(agent.id, None)
+                    agent_cooldowns.pop(agent.id, None)
+                else:
+                    remaining_agents.append(agent)
+                    
+            simulator.agents = remaining_agents
             
         # Override headings for talking agents to face each other
         for agent_id, inter in active_interactions.items():
@@ -681,7 +858,7 @@ def step_sim(req: StepRequest = None):
 
 @app.post("/inject_agent")
 def inject_agent(req: InjectAgentRequest):
-    global simulator, sim_config, abnormal_states, agent_reactions
+    global simulator, sim_config, abnormal_states, agent_reactions, sim_mode
     
     if simulator is None:
         raise HTTPException(status_code=400, detail="Simulation not initialized.")
@@ -689,9 +866,22 @@ def inject_agent(req: InjectAgentRequest):
     with sim_lock:
         next_id = sim_config["next_agent_id"]
         pos = np.array([req.x, req.y], dtype=np.float32)
-        goal = np.array([req.goal_x, req.goal_y], dtype=np.float32)
         
-        agent = CEDRLAgent(next_id, pos, goal, w_comp=req.w_comp)
+        if sim_mode == "umrah":
+            # Determine target radius based on clicked coordinates
+            r = pos - np.array([15.0, 15.0])
+            target_radius = np.linalg.norm(r)
+            # Clamp target radius to valid boundaries
+            target_radius = np.clip(target_radius, 4.5, 13.0)
+            
+            # Position can be kept at where the user clicked, but target goal should circulate
+            agent = CEDRLAgent(next_id, pos, pos, w_comp=req.w_comp)
+            agent.target_radius = target_radius
+            set_tawaf_goal(agent, target_radius)
+        else:
+            goal = np.array([req.goal_x, req.goal_y], dtype=np.float32)
+            agent = CEDRLAgent(next_id, pos, goal, w_comp=req.w_comp)
+            
         rvo_idx = simulator.rvo_solver.add_agent(agent.pos, agent.radius, agent.target_speed, agent.vel)
         agent.rvo_id = rvo_idx
         

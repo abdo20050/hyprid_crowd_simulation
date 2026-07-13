@@ -17,39 +17,61 @@ class CrowdSimulator:
     Main simulator coordinating the environment, collision avoidance engine (RVO),
     generative diffusion agents (Tier 1), and reinforcement learning agents (Tier 2).
     """
-    def __init__(self, width: float = 30.0, height: float = 30.0, dt: float = 0.1, device: str = 'cpu'):
+    def __init__(self, width: float = 30.0, height: float = 30.0, dt: float = 0.1, device: str = 'cpu', mode: str = 'corridor'):
         self.width = width
         self.height = height
         self.dt = dt
         self.device = device
+        self.mode = mode
         
         # 1. Initialize Spatial Context
         self.spatial_ctx = SpatialContext(width, height)
-        # Setup sample obstacles: outer boundaries
-        self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 1.0]), np.array([29.0, 1.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 1.0]), np.array([29.0, 29.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 29.0]), np.array([1.0, 29.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 29.0]), np.array([1.0, 1.0]))
-        # Setup inner obstacle (e.g. a column in the middle)
-        self.spatial_ctx.add_obstacle_boundary(np.array([14.0, 14.0]), np.array([16.0, 14.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([16.0, 14.0]), np.array([16.0, 16.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([16.0, 16.0]), np.array([14.0, 16.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([14.0, 16.0]), np.array([14.0, 14.0]))
         
-        # Setup sample OOI potential wells (kiosks/attractors)
-        self.spatial_ctx.add_ooi(np.array([8.0, 8.0]), amplitude=6.0, sigma=1.5)
-        self.spatial_ctx.add_ooi(np.array([22.0, 22.0]), amplitude=8.0, sigma=2.0)
-        
-        # Setup sample lighting levels (dark hallway / corridor regions)
-        # Left half is bright (1.0), right half is dim (0.3 value -> phi scales speed to 58%)
-        self.spatial_ctx.set_lighting_region(np.array([15.0, 0.0]), np.array([30.0, 30.0]), value=0.3)
-        
-        # 2. Initialize RVO Solver
-        self.rvo_solver = RVOSolver(time_step=self.dt)
-        # Feed obstacles into RVO
-        self.rvo_solver.add_obstacle([(1.0, 1.0), (29.0, 1.0), (29.0, 29.0), (1.0, 29.0)]) # boundary
-        self.rvo_solver.add_obstacle([(14.0, 14.0), (16.0, 14.0), (16.0, 16.0), (14.0, 16.0)]) # column
-        self.rvo_solver.process_obstacles()
+        if self.mode == 'umrah':
+            # Setup outer boundaries
+            self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 1.0]), np.array([29.0, 1.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 1.0]), np.array([29.0, 29.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 29.0]), np.array([1.0, 29.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 29.0]), np.array([1.0, 1.0]))
+            
+            # Setup central Kaabah obstacle (X: 12m to 18m, Y: 12m to 18m)
+            self.spatial_ctx.add_obstacle_boundary(np.array([12.0, 12.0]), np.array([18.0, 12.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([18.0, 12.0]), np.array([18.0, 18.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([18.0, 18.0]), np.array([12.0, 18.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([12.0, 18.0]), np.array([12.0, 12.0]))
+            
+            # 2. Initialize RVO Solver
+            self.rvo_solver = RVOSolver(time_step=self.dt)
+            self.rvo_solver.add_obstacle([(1.0, 1.0), (29.0, 1.0), (29.0, 29.0), (1.0, 29.0)]) # boundary
+            self.rvo_solver.add_obstacle([(12.0, 12.0), (18.0, 12.0), (18.0, 18.0), (12.0, 18.0)]) # Kaabah
+            self.rvo_solver.process_obstacles()
+        else:
+            # Corridor mode defaults
+            self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 1.0]), np.array([29.0, 1.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 1.0]), np.array([29.0, 29.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 29.0]), np.array([1.0, 29.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 29.0]), np.array([1.0, 1.0]))
+            
+            # Setup inner obstacle (e.g. a column in the middle)
+            self.spatial_ctx.add_obstacle_boundary(np.array([14.0, 14.0]), np.array([16.0, 14.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([16.0, 14.0]), np.array([16.0, 16.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([16.0, 16.0]), np.array([14.0, 16.0]))
+            self.spatial_ctx.add_obstacle_boundary(np.array([14.0, 16.0]), np.array([14.0, 14.0]))
+            
+            # Setup sample OOI potential wells (kiosks/attractors)
+            self.spatial_ctx.add_ooi(np.array([8.0, 8.0]), amplitude=6.0, sigma=1.5)
+            self.spatial_ctx.add_ooi(np.array([22.0, 22.0]), amplitude=8.0, sigma=2.0)
+            
+            # Setup sample lighting levels (dark hallway / corridor regions)
+            # Left half is bright (1.0), right half is dim (0.3 value -> phi scales speed to 58%)
+            self.spatial_ctx.set_lighting_region(np.array([15.0, 0.0]), np.array([30.0, 30.0]), value=0.3)
+            
+            # 2. Initialize RVO Solver
+            self.rvo_solver = RVOSolver(time_step=self.dt)
+            # Feed obstacles into RVO
+            self.rvo_solver.add_obstacle([(1.0, 1.0), (29.0, 1.0), (29.0, 29.0), (1.0, 29.0)]) # boundary
+            self.rvo_solver.add_obstacle([(14.0, 14.0), (16.0, 14.0), (16.0, 16.0), (14.0, 16.0)]) # column
+            self.rvo_solver.process_obstacles()
         
         # 3. Load Models
         self.unet_model = EnvSocialUNet(cond_dim=71).to(device)

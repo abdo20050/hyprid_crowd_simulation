@@ -7,6 +7,11 @@ function App() {
   // Sim Configuration States
   const [width, setWidth] = useState(30.0);
   const [height, setHeight] = useState(30.0);
+  const [simMode, setSimMode] = useState('corridor'); // 'corridor' or 'umrah'
+  const [activeBrush, setActiveBrush] = useState(null); // 'abnormal' | 'waiting' | 'slow' | 'fast' | 'eraser' | null
+  const [brushSize, setBrushSize] = useState(1.5); // meters
+  const [isPainting, setIsPainting] = useState(false);
+  const [zoneGrid, setZoneGrid] = useState(() => Array(30).fill(null).map(() => Array(30).fill(0)));
   const [emitterActive, setEmitterActive] = useState(true);
   const [spawnInterval, setSpawnInterval] = useState(4);
   const [maxAgents, setMaxAgents] = useState(35);
@@ -69,6 +74,7 @@ function App() {
         body: JSON.stringify({
           width,
           height,
+          mode: simMode,
           emitter_active: emitterActive,
           spawn_interval: spawnInterval,
           max_agents: maxAgents,
@@ -118,7 +124,8 @@ function App() {
             weight_stopped_suddenly: r.weight_stopped_suddenly,
             weight_aggressive_charge: r.weight_aggressive_charge,
             weight_social_talking: r.weight_social_talking
-          }))
+          })),
+          zone_grid: zoneGrid
         })
       });
       if (!res.ok) throw new Error("Step request failed.");
@@ -198,11 +205,11 @@ function App() {
     }
   };
 
-  // Initialize once on mount
+  // Initialize on mount and mode changes
   useEffect(() => {
     initializeSim();
     return () => clearInterval(intervalRef.current);
-  }, []);
+  }, [simMode]);
 
   // Simulator play/pause loop using recursive setTimeout to prevent request stacking
   useEffect(() => {
@@ -239,62 +246,160 @@ function App() {
 
     const scale = canvas.width / width; // pixels per meter
 
-    // 1. Draw corridor boundaries (corridor is between Y=10m and Y=20m)
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(0, 10 * scale);
-    ctx.lineTo(canvas.width, 10 * scale);
-    ctx.moveTo(0, 20 * scale);
-    ctx.lineTo(canvas.width, 20 * scale);
-    ctx.stroke();
+    // 1. Render Scenario Environment (Corridor vs Umrah)
+    if (simMode === 'umrah') {
+      // Outer boundary wall (X: 1m to 29m, Y: 1m to 29m)
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(1 * scale, 1 * scale, 28 * scale, 28 * scale);
 
-    // Fill walls outside corridor with dark striping
-    ctx.fillStyle = '#0b0f19';
-    ctx.fillRect(0, 0, canvas.width, 10 * scale);
-    ctx.fillRect(0, 20 * scale, canvas.width, canvas.height - 20 * scale);
+      // Subtle marble floor grid lines to create scale and premium look
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+      ctx.lineWidth = 1;
+      for (let i = 1; i < 29; i += 2) {
+        ctx.beginPath();
+        ctx.moveTo(i * scale, 1 * scale);
+        ctx.lineTo(i * scale, 29 * scale);
+        ctx.moveTo(1 * scale, i * scale);
+        ctx.lineTo(29 * scale, i * scale);
+        ctx.stroke();
+      }
 
-    // 2. Draw lighting zone overlay (dim area on right half)
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
-    ctx.fillRect(15 * scale, 10 * scale, 15 * scale, 10 * scale);
-    ctx.strokeStyle = 'rgba(234, 179, 8, 0.4)';
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath();
-    ctx.moveTo(15 * scale, 10 * scale);
-    ctx.lineTo(15 * scale, 20 * scale);
-    ctx.stroke();
-    ctx.setLineDash([]);
+      // Draw Brushed Grid Zones (under Kaabah and agents)
+      for (let r = 0; r < 30; r++) {
+        for (let c = 0; c < 30; c++) {
+          const val = zoneGrid[r][c];
+          if (val > 0) {
+            const rx = c * (canvas.width / 30);
+            const ry = r * (canvas.height / 30);
+            const rw = canvas.width / 30;
+            const rh = canvas.height / 30;
 
-    // 3. Draw OOI Potential Wells
-    // OOI 1
-    drawOOI(ctx, 8.0, 8.0, 1.5, scale);
-    // OOI 2
-    drawOOI(ctx, 22.0, 22.0, 2.0, scale);
+            if (val === 1) {
+              ctx.fillStyle = 'rgba(239, 68, 68, 0.25)'; // Abnormal Trigger (Red)
+            } else if (val === 2) {
+              ctx.fillStyle = 'rgba(168, 85, 247, 0.25)'; // Wait (Purple)
+            } else if (val === 3) {
+              ctx.fillStyle = 'rgba(59, 130, 246, 0.25)'; // Slow (Blue)
+            } else if (val === 4) {
+              ctx.fillStyle = 'rgba(34, 197, 94, 0.25)'; // Fast (Green)
+            }
+            ctx.fillRect(rx, ry, rw, rh);
+          }
+        }
+      }
 
-    // 4. Draw Emitter and Goal zones
-    // Emitter A (Green)
-    ctx.fillStyle = 'rgba(34, 197, 94, 0.15)';
-    ctx.beginPath();
-    ctx.arc(3 * scale, 15 * scale, 1.5 * scale, 0, 2 * Math.PI);
-    ctx.fill();
-    ctx.strokeStyle = '#22c55e';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    
-    // Goal B (Red)
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.15)';
-    ctx.beginPath();
-    ctx.arc(27 * scale, 15 * scale, 1.5 * scale, 0, 2 * Math.PI);
-    ctx.fill();
-    ctx.strokeStyle = '#ef4444';
-    ctx.stroke();
+      // Draw the central Kaabah (X: 12m to 18m, Y: 12m to 18m)
+      ctx.fillStyle = '#0a0a0d'; // Jet Black Kiswah granite look
+      ctx.fillRect(12 * scale, 12 * scale, 6 * scale, 6 * scale);
 
-    // Label emitter and goals
-    ctx.fillStyle = '#22c55e';
-    ctx.font = 'bold 11px Outfit';
-    ctx.fillText("Emitter A", 2.2 * scale, 13 * scale);
-    ctx.fillStyle = '#ef4444';
-    ctx.fillText("Goal B", 26.2 * scale, 13 * scale);
+      // Gold calligraphy band (Kiswah belt) at Y = 13.0m
+      ctx.fillStyle = 'rgba(234, 179, 8, 0.95)'; // Gold
+      ctx.fillRect(12 * scale, 12.8 * scale, 6 * scale, 0.25 * scale);
+      
+      // Fine details on gold stripe
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.5;
+      ctx.strokeRect(12 * scale, 12.8 * scale, 6 * scale, 0.25 * scale);
+
+      // Golden door (Bab al-Kaabah) on the Eastern side (placed on the right wall X: 17.5 to 18, Y: 14 to 15.6)
+      ctx.fillStyle = 'rgba(218, 165, 32, 0.95)'; // Gold
+      ctx.fillRect(17.6 * scale, 13.8 * scale, 0.4 * scale, 1.8 * scale);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(17.6 * scale, 13.8 * scale, 0.4 * scale, 1.8 * scale);
+      
+      // Black Stone (Hajar al-Aswad) in the south-east corner (X: 17.8, Y: 17.8)
+      ctx.fillStyle = '#111';
+      ctx.beginPath();
+      ctx.arc(18 * scale, 18 * scale, 0.25 * scale, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+    } else {
+      // 1. Draw corridor boundaries (corridor is between Y=10m and Y=20m)
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, 10 * scale);
+      ctx.lineTo(canvas.width, 10 * scale);
+      ctx.moveTo(0, 20 * scale);
+      ctx.lineTo(canvas.width, 20 * scale);
+      ctx.stroke();
+
+      // Fill walls outside corridor with dark striping
+      ctx.fillStyle = '#0b0f19';
+      ctx.fillRect(0, 0, canvas.width, 10 * scale);
+      ctx.fillRect(0, 20 * scale, canvas.width, canvas.height - 20 * scale);
+
+      // Draw Brushed Grid Zones (Corridor Mode)
+      for (let r = 0; r < 30; r++) {
+        for (let c = 0; c < 30; c++) {
+          const val = zoneGrid[r][c];
+          if (val > 0) {
+            const rx = c * (canvas.width / 30);
+            const ry = r * (canvas.height / 30);
+            const rw = canvas.width / 30;
+            const rh = canvas.height / 30;
+
+            if (val === 1) {
+              ctx.fillStyle = 'rgba(239, 68, 68, 0.25)'; // Abnormal Trigger (Red)
+            } else if (val === 2) {
+              ctx.fillStyle = 'rgba(168, 85, 247, 0.25)'; // Wait (Purple)
+            } else if (val === 3) {
+              ctx.fillStyle = 'rgba(59, 130, 246, 0.25)'; // Slow (Blue)
+            } else if (val === 4) {
+              ctx.fillStyle = 'rgba(34, 197, 94, 0.25)'; // Fast (Green)
+            }
+            ctx.fillRect(rx, ry, rw, rh);
+          }
+        }
+      }
+
+      // 2. Draw lighting zone overlay (dim area on right half)
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+      ctx.fillRect(15 * scale, 10 * scale, 15 * scale, 10 * scale);
+      ctx.strokeStyle = 'rgba(234, 179, 8, 0.4)';
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(15 * scale, 10 * scale);
+      ctx.lineTo(15 * scale, 20 * scale);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 3. Draw OOI Potential Wells
+      // OOI 1
+      drawOOI(ctx, 8.0, 8.0, 1.5, scale);
+      // OOI 2
+      drawOOI(ctx, 22.0, 22.0, 2.0, scale);
+
+      // 4. Draw Emitter and Goal zones
+      // Emitter A (Green)
+      ctx.fillStyle = 'rgba(34, 197, 94, 0.15)';
+      ctx.beginPath();
+      ctx.arc(3 * scale, 15 * scale, 1.5 * scale, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.strokeStyle = '#22c55e';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      
+      // Goal B (Red)
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.15)';
+      ctx.beginPath();
+      ctx.arc(27 * scale, 15 * scale, 1.5 * scale, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.strokeStyle = '#ef4444';
+      ctx.stroke();
+
+      // Label emitter and goals
+      ctx.fillStyle = '#22c55e';
+      ctx.font = 'bold 11px Outfit';
+      ctx.fillText("Emitter A", 2.2 * scale, 13 * scale);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillText("Goal B", 26.2 * scale, 13 * scale);
+    }
 
     // 5. Highlight group relationships if a grouped agent is selected
     if (selectedAgent && selectedAgent.group_id > 0) {
@@ -446,7 +551,18 @@ function App() {
       ctx.setLineDash([]);
     }
 
-  }, [agents, width, height, injectionCoords, selectedAgent, anomalyRegions, selectedRegionId, dragStart, currentDragPos]);
+    // 11. Draw active brush size preview
+    if (activeBrush && cursorPos) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(cursorPos.x * scale, cursorPos.y * scale, brushSize * scale, 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+  }, [agents, width, height, injectionCoords, selectedAgent, anomalyRegions, selectedRegionId, dragStart, currentDragPos, simMode, activeBrush, brushSize, zoneGrid, cursorPos]);
 
   const drawOOI = (ctx, x, y, radius, scale) => {
     ctx.strokeStyle = 'rgba(168, 85, 247, 0.3)';
@@ -464,6 +580,7 @@ function App() {
 
   // Canvas interactive clicks
   const handleCanvasClick = (e) => {
+    if (activeBrush) return; // Ignore click events when activeBrush is selected
     if (isDrawingRegion) return; // Ignore normal click events when drawing a region
     
     const canvas = canvasRef.current;
@@ -502,7 +619,41 @@ function App() {
     }
   };
 
+  const applyBrush = (clientX, clientY) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ((clientX - rect.left) / rect.width) * width;
+    const my = ((clientY - rect.top) / rect.height) * height;
+
+    const brushValue = 
+      activeBrush === 'abnormal' ? 1 :
+      activeBrush === 'waiting' ? 2 :
+      activeBrush === 'slow' ? 3 :
+      activeBrush === 'fast' ? 4 : 0; // eraser
+
+    setZoneGrid(prevGrid => {
+      const nextGrid = prevGrid.map(row => [...row]);
+      for (let r = 0; r < 30; r++) {
+        for (let c = 0; c < 30; c++) {
+          const cx = (c + 0.5) * (width / 30);
+          const cy = (r + 0.5) * (height / 30);
+          const dist = Math.hypot(cx - mx, cy - my);
+          if (dist <= brushSize) {
+            nextGrid[r][c] = brushValue;
+          }
+        }
+      }
+      return nextGrid;
+    });
+  };
+
   const handleCanvasMouseDown = (e) => {
+    if (activeBrush) {
+      setIsPainting(true);
+      applyBrush(e.clientX, e.clientY);
+      return;
+    }
     if (!isDrawingRegion) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -522,12 +673,20 @@ function App() {
     const y = ((e.clientY - rect.top) / rect.height) * height;
     setCursorPos({ x: parseFloat(x.toFixed(1)), y: parseFloat(y.toFixed(1)) });
 
+    if (activeBrush && isPainting) {
+      applyBrush(e.clientX, e.clientY);
+      return;
+    }
     if (isDrawingRegion && dragStart) {
       setCurrentDragPos({ x, y });
     }
   };
 
   const handleCanvasMouseUp = (e) => {
+    if (activeBrush) {
+      setIsPainting(false);
+      return;
+    }
     if (!isDrawingRegion || !dragStart || !currentDragPos) return;
 
     const x_min = Math.min(dragStart.x, currentDragPos.x);
@@ -609,12 +768,94 @@ function App() {
         </div>
 
         <div className="toolbar-section options">
-          <button className={`btn-tool ${isDrawingRegion ? 'active' : ''}`} onClick={() => setIsDrawingRegion(!isDrawingRegion)}>
-            📐 Draw Anomaly Region
+          {/* Rectangular Region Draw Tool */}
+          <button 
+            className={`btn-tool ${isDrawingRegion ? 'active' : ''}`} 
+            onClick={() => {
+              setIsDrawingRegion(!isDrawingRegion);
+              setActiveBrush(null);
+            }}
+          >
+            📐 Draw Anomaly Box
           </button>
-          {anomalyRegions.length > 0 && (
-            <button className="btn-tool btn-danger" onClick={() => { setAnomalyRegions([]); setSelectedRegionId(null); }}>
-              🗑️ Clear Zones
+
+          {/* Brush Painting Tools */}
+          <button 
+            className={`btn-tool brush-abnormal ${activeBrush === 'abnormal' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveBrush(activeBrush === 'abnormal' ? null : 'abnormal');
+              setIsDrawingRegion(false);
+            }}
+          >
+            🎨 Anomaly Brush
+          </button>
+
+          <button 
+            className={`btn-tool brush-waiting ${activeBrush === 'waiting' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveBrush(activeBrush === 'waiting' ? null : 'waiting');
+              setIsDrawingRegion(false);
+            }}
+          >
+            ⏳ Wait Brush
+          </button>
+
+          <button 
+            className={`btn-tool brush-slow ${activeBrush === 'slow' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveBrush(activeBrush === 'slow' ? null : 'slow');
+              setIsDrawingRegion(false);
+            }}
+          >
+            🐢 Slow Brush
+          </button>
+
+          <button 
+            className={`btn-tool brush-fast ${activeBrush === 'fast' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveBrush(activeBrush === 'fast' ? null : 'fast');
+              setIsDrawingRegion(false);
+            }}
+          >
+            ⚡ Fast Brush
+          </button>
+
+          <button 
+            className={`btn-tool brush-eraser ${activeBrush === 'eraser' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveBrush(activeBrush === 'eraser' ? null : 'eraser');
+              setIsDrawingRegion(false);
+            }}
+          >
+            🧹 Eraser
+          </button>
+
+          {/* Brush Size Slider */}
+          {activeBrush && (
+            <div className="brush-size-slider">
+              <label>Radius: <span>{brushSize}m</span></label>
+              <input 
+                type="range" 
+                min="0.5" 
+                max="4.0" 
+                step="0.5" 
+                value={brushSize} 
+                onChange={e => setBrushSize(Number(e.target.value))} 
+              />
+            </div>
+          )}
+
+          {/* Clear Actions */}
+          {(anomalyRegions.length > 0 || zoneGrid.some(row => row.some(c => c > 0))) && (
+            <button 
+              className="btn-tool btn-danger" 
+              onClick={() => { 
+                setAnomalyRegions([]); 
+                setSelectedRegionId(null); 
+                setZoneGrid(Array(30).fill(null).map(() => Array(30).fill(0)));
+              }}
+            >
+              🗑️ Clear All Zones
             </button>
           )}
         </div>
@@ -632,6 +873,22 @@ function App() {
         {/* Left Side: Setup & Settings Panel */}
         <section className="glass-panel settings-panel">
           <h3>Simulation Setup</h3>
+          
+          <div className="form-group select">
+            <label>Simulation Scenario</label>
+            <select value={simMode} onChange={e => {
+              setSimMode(e.target.value);
+              setIsPlaying(false);
+              setAnomalyRegions([]);
+              setSelectedRegionId(null);
+              setSelectedAgent(null);
+              setInjectionCoords(null);
+              setZoneGrid(Array(30).fill(null).map(() => Array(30).fill(0)));
+            }}>
+              <option value="corridor">Corridor Scenario</option>
+              <option value="umrah">Umrah (Kaabah) Scenario</option>
+            </select>
+          </div>
           
           <div className="form-group">
             <label>Spawn Interval (Steps): <span>{spawnInterval}</span></label>
@@ -822,8 +1079,9 @@ function App() {
               onMouseDown={handleCanvasMouseDown}
               onMouseMove={handleCanvasMouseMove}
               onMouseUp={handleCanvasMouseUp}
+              onMouseLeave={() => setIsPainting(false)}
               onClick={handleCanvasClick}
-              style={{ cursor: isDrawingRegion ? 'crosshair' : 'default' }}
+              style={{ cursor: activeBrush ? 'crosshair' : isDrawingRegion ? 'crosshair' : 'default' }}
             />
           </div>
           <p className="canvas-tip">💡 Click inside corridor walls to select agents or inject disturbers. Shift-click groups to highlight cohesive group members.</p>
