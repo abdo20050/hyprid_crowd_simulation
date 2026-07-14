@@ -118,6 +118,14 @@ class InjectAgentRequest(BaseModel):
 sim_mode = "corridor"
 zone_grid = [[0] * 30 for _ in range(30)]
 
+# Entry gates around the perimeter in Umrah mode
+UMRAH_GATES = [
+    np.array([15.0, 2.0], dtype=np.float32),   # Bab al-Salam (North)
+    np.array([28.0, 15.0], dtype=np.float32),  # Bab al-Fath (East)
+    np.array([15.0, 28.0], dtype=np.float32),  # Bab Abdulaziz (South)
+    np.array([2.0, 15.0], dtype=np.float32)    # Bab al-Umrah (West)
+]
+
 def set_tawaf_goal(agent, target_radius):
     """Dynamically updates the agent's goal ahead on its Tawaf circle."""
     r = agent.pos - np.array([15.0, 15.0])
@@ -126,12 +134,13 @@ def set_tawaf_goal(agent, target_radius):
         r = np.array([0.1, 0.0])
         d = 0.1
     dir_radial = r / d
-    # Rotate by ~25 degrees (0.43 radians) counter-clockwise for target goal direction
+    # Rotate by ~25 degrees (0.43 radians) counter-clockwise in screen coordinates
+    # (Kaabah on left shoulder, moving North -> West -> South -> East)
     cos_theta = np.cos(0.43)
     sin_theta = np.sin(0.43)
     rot_dir = np.array([
-        dir_radial[0] * cos_theta - dir_radial[1] * sin_theta,
-        dir_radial[0] * sin_theta + dir_radial[1] * cos_theta
+        dir_radial[0] * cos_theta + dir_radial[1] * sin_theta,
+        -dir_radial[0] * sin_theta + dir_radial[1] * cos_theta
     ])
     agent.goal = np.array([15.0, 15.0]) + target_radius * rot_dir
 
@@ -191,14 +200,13 @@ def initialize_sim(config: InitConfig):
         next_id = 0
         
         if sim_mode == "umrah":
-            # Spawn initial fillers for Umrah (Tawaf circulation)
+            # Spawn initial fillers for Umrah (Tawaf circulation) from the 4 gates
             for i in range(config.num_initial_fillers):
-                spawn_angle = random.uniform(0, 2 * np.pi)
+                gate_pos = random.choice(UMRAH_GATES)
+                spawn_pos = gate_pos + np.random.normal(0, 0.4, size=2).astype(np.float32)
+                spawn_pos = np.clip(spawn_pos, 1.5, 28.5)
+                
                 target_radius = random.uniform(4.5, 13.0)
-                spawn_pos = np.array([
-                    15.0 + target_radius * np.cos(spawn_angle),
-                    15.0 + target_radius * np.sin(spawn_angle)
-                ], dtype=np.float32)
                 
                 agent = EnvDiffAgent(next_id, spawn_pos, spawn_pos)
                 agent.cohesion_scale = config.cohesion_strength
@@ -215,14 +223,13 @@ def initialize_sim(config: InitConfig):
                 
             sim_config["current_group_id"] = 1
             
-            # Spawn initial anomalies for Umrah (Tawaf circulation)
+            # Spawn initial anomalies for Umrah (Tawaf circulation) from the 4 gates
             for i in range(config.num_initial_anomalies):
-                spawn_angle = random.uniform(0, 2 * np.pi)
+                gate_pos = random.choice(UMRAH_GATES)
+                spawn_pos = gate_pos + np.random.normal(0, 0.4, size=2).astype(np.float32)
+                spawn_pos = np.clip(spawn_pos, 1.5, 28.5)
+                
                 target_radius = random.uniform(4.5, 13.0)
-                spawn_pos = np.array([
-                    15.0 + target_radius * np.cos(spawn_angle),
-                    15.0 + target_radius * np.sin(spawn_angle)
-                ], dtype=np.float32)
                 
                 agent = CEDRLAgent(next_id, spawn_pos, spawn_pos, w_comp=1.0)
                 agent.target_radius = target_radius
@@ -342,13 +349,12 @@ def step_sim(req: StepRequest = None):
                 next_id = sim_config["next_agent_id"]
                 
                 if sim_mode == "umrah":
-                    # Spawn in Tawaf concentric ring
-                    spawn_angle = random.uniform(0, 2 * np.pi)
+                    # Spawn at one of the 4 gates
+                    gate_pos = random.choice(UMRAH_GATES)
+                    spawn_pos = gate_pos + np.random.normal(0, 0.4, size=2).astype(np.float32)
+                    spawn_pos = np.clip(spawn_pos, 1.5, 28.5)
+                    
                     target_radius = random.uniform(4.5, 13.0)
-                    spawn_pos = np.array([
-                        15.0 + target_radius * np.cos(spawn_angle),
-                        15.0 + target_radius * np.sin(spawn_angle)
-                    ], dtype=np.float32)
                     
                     if is_abnormal:
                         agent = CEDRLAgent(next_id, spawn_pos, spawn_pos, w_comp=1.0)

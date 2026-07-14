@@ -265,6 +265,32 @@ function App() {
         ctx.stroke();
       }
 
+      // Draw the 4 entry gates (Bab al-Salam, Bab al-Fath, Bab Abdulaziz, Bab al-Umrah)
+      const gates = [
+        { name: "Bab al-Salam", x: 15, y: 2, color: 'rgba(34, 197, 94, 0.9)', labelYOffset: -0.8 },
+        { name: "Bab al-Fath", x: 28, y: 15, color: 'rgba(34, 197, 94, 0.9)', labelYOffset: 0.3 },
+        { name: "Bab Abdulaziz", x: 15, y: 28, color: 'rgba(34, 197, 94, 0.9)', labelYOffset: 1.5 },
+        { name: "Bab al-Umrah", x: 2, y: 15, color: 'rgba(34, 197, 94, 0.9)', labelYOffset: 0.3 }
+      ];
+
+      gates.forEach(g => {
+        // Draw emitter circle (Greenish, acting as a gate)
+        ctx.fillStyle = 'rgba(34, 197, 94, 0.12)';
+        ctx.beginPath();
+        ctx.arc(g.x * scale, g.y * scale, 1.2 * scale, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.strokeStyle = g.color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Label gate name
+        ctx.fillStyle = '#22c55e';
+        ctx.font = 'bold 9px Outfit';
+        ctx.textAlign = 'center';
+        ctx.fillText(g.name, g.x * scale, (g.y + g.labelYOffset) * scale);
+      });
+      ctx.textAlign = 'left'; // Reset
+
       // Draw Brushed Grid Zones (under Kaabah and agents)
       for (let r = 0; r < 30; r++) {
         for (let c = 0; c < 30; c++) {
