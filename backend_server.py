@@ -140,7 +140,8 @@ def initialize_sim(config: InitConfig):
     global simulator, sim_config, abnormal_states, agent_reactions, active_interactions, agent_cooldowns, sim_mode, zone_grid
     
     with sim_lock:
-        # 1. Reset state registries
+        # 1. Reset state registries and update mode
+        sim_mode = config.mode
         abnormal_states.clear()
         agent_reactions.clear()
         active_interactions.clear()

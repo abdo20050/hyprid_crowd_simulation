@@ -7,6 +7,10 @@ services:
       dockerfile: Dockerfile.backend
     ports:
       - "8000:8000"
+    volumes:
+      - ./backend_server.py:/app/backend_server.py
+      - ./crowd_synthesis:/app/crowd_synthesis
+    command: uvicorn backend_server:app --host 0.0.0.0 --port 8000 --reload
     # To enable GPU acceleration inside the container, uncomment the block below.
     # (Requires the NVIDIA Container Toolkit to be installed on the host)
     # deploy:
