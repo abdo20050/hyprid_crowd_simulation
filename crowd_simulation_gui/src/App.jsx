@@ -14,6 +14,8 @@ function App() {
   const [zoneGrid, setZoneGrid] = useState(() => Array(30).fill(null).map(() => Array(30).fill(0)));
   const [emitterActive, setEmitterActive] = useState(true);
   const [spawnInterval, setSpawnInterval] = useState(4);
+  const [spawnNumber, setSpawnNumber] = useState(1);
+  const [stepsCount, setStepsCount] = useState(1);
   const [maxAgents, setMaxAgents] = useState(35);
   const [disturberRatio, setDisturberRatio] = useState(0.2);
   const [numInitialFillers, setNumInitialFillers] = useState(8);
@@ -61,6 +63,225 @@ function App() {
   const [selectedAgent, setSelectedAgent] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
 
+  // IBEX Cluster States
+  const [ibexEnabled, setIbexEnabled] = useState(false);
+  const [ibexUsername, setIbexUsername] = useState('abdulna');
+  const [ibexPassword, setIbexPassword] = useState('Bea@KAUST2520');
+  const [ibexGpu, setIbexGpu] = useState('auto');
+  const [ibexMem, setIbexMem] = useState(16);
+  const [ibexCpus, setIbexCpus] = useState(4);
+  const [ibexStatus, setIbexStatus] = useState('idle');
+  const [ibexJobId, setIbexJobId] = useState(null);
+  const [ibexNodeName, setIbexNodeName] = useState(null);
+  const [ibexLogs, setIbexLogs] = useState([]);
+  const [showLogs, setShowLogs] = useState(false);
+
+  // 3D Scene Exporter states
+  const [exportAutoSchedule, setExportAutoSchedule] = useState(false);
+  const [exportStartStep, setExportStartStep] = useState(0);
+  const [exportDuration, setExportDuration] = useState(200);
+  const [exportBufferStats, setExportBufferStats] = useState({ is_recording: false, recorded_frames: 0, recorded_agents: 0 });
+  const [selectedExportFormat, setSelectedExportFormat] = useState('parquet');
+
+  const fetchExportStatus = async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/export/status`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.buffer) setExportBufferStats(data.buffer);
+      }
+    } catch (err) {}
+  };
+
+  const fetchExportConfig = async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/export/config`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.config) {
+          setExportAutoSchedule(data.config.auto_schedule);
+          setExportStartStep(data.config.start_step);
+          setExportDuration(data.config.duration);
+        }
+      }
+    } catch (err) {}
+  };
+
+  const handleUpdateExportConfig = async (auto, start, dur) => {
+    try {
+      await fetch(`${BACKEND_URL}/export/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_schedule: auto, start_step: start, duration: dur })
+      });
+      setExportAutoSchedule(auto);
+      setExportStartStep(start);
+      setExportDuration(dur);
+    } catch (err) {}
+  };
+
+  const handleToggleAutoSchedule = (checked) => {
+    handleUpdateExportConfig(checked, exportStartStep, exportDuration);
+  };
+
+  const handleUpdateExportRange = (s, d) => {
+    handleUpdateExportConfig(exportAutoSchedule, s, d);
+  };
+
+  const handleStartRecording = async () => {
+    try {
+      await fetch(`${BACKEND_URL}/export/start_recording`, { method: 'POST' });
+      fetchExportStatus();
+    } catch (err) {}
+  };
+
+  const handleStopRecording = async () => {
+    try {
+      await fetch(`${BACKEND_URL}/export/stop_recording`, { method: 'POST' });
+      fetchExportStatus();
+    } catch (err) {}
+  };
+
+  const handleDownloadSelectedFormat = () => {
+    const formatEndpoints = {
+      parquet: '/export/3d_parquet',
+      npz: '/export/3d_npz',
+      bin: '/export/3d_bin',
+      json_gz: '/export/3d_json_gz',
+      json: '/export/3d_json',
+      csv: '/export/3d_csv',
+    };
+    const endpoint = formatEndpoints[selectedExportFormat] || '/export/3d_parquet';
+    window.open(`${BACKEND_URL}${endpoint}`, '_blank');
+  };
+
+  useEffect(() => {
+    fetchExportStatus();
+    const timer = setInterval(fetchExportStatus, 2000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Server Live Logs state & auto-scroll ref
+  const [serverLogs, setServerLogs] = useState([]);
+  const [showServerLogs, setShowServerLogs] = useState(true);
+  const logConsoleRef = useRef(null);
+
+  // Auto-scroll log console to bottom when new logs arrive
+  useEffect(() => {
+    if (logConsoleRef.current && showServerLogs) {
+      logConsoleRef.current.scrollTop = logConsoleRef.current.scrollHeight;
+    }
+  }, [serverLogs, showServerLogs]);
+
+  // Poll backend server logs every 1.5 seconds
+  useEffect(() => {
+    let timer;
+    const fetchLogs = async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/logs?limit=150`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.logs && Array.isArray(data.logs)) {
+            setServerLogs(data.logs);
+          }
+        }
+      } catch (err) {
+        // silently ignore
+      }
+    };
+    fetchLogs();
+    timer = setInterval(fetchLogs, 1500);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Resource monitoring state
+  const [resourceData, setResourceData] = useState(null);
+  const [showResources, setShowResources] = useState(true);
+
+  // Poll resource usage every 3 seconds
+  useEffect(() => {
+    const fetchResources = async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/resources`);
+        if (res.ok) {
+          const data = await res.json();
+          setResourceData(data);
+        }
+      } catch (e) {
+        // silently ignore - backend may not be running
+      }
+    };
+    fetchResources();
+    const timer = setInterval(fetchResources, 3000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Poll IBEX status
+  useEffect(() => {
+    let timer;
+    const fetchStatus = async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/ibex/status`);
+        if (res.ok) {
+          const data = await res.json();
+          setIbexStatus(data.status);
+          setIbexJobId(data.job_id);
+          setIbexNodeName(data.node_name);
+          setIbexLogs(data.logs || []);
+          if (data.status === 'running') {
+            setIbexEnabled(true);
+          }
+        }
+      } catch (err) {
+        console.error('Error fetching IBEX status:', err);
+      }
+    };
+
+    timer = setInterval(fetchStatus, 3000);
+    fetchStatus(); // initial fetch
+
+    return () => clearInterval(timer);
+  }, []);
+
+  const startIbex = async () => {
+    try {
+      setIbexStatus('connecting');
+      const res = await fetch(`${BACKEND_URL}/ibex/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: ibexUsername,
+          password: ibexPassword,
+          gpu: ibexGpu,
+          mem_gb: ibexMem,
+          cpus: ibexCpus
+        })
+      });
+      if (!res.ok) {
+        throw new Error('Failed to start IBEX backend');
+      }
+    } catch (err) {
+      setIbexStatus('failed');
+      setErrorMessage(err.message);
+    }
+  };
+
+  const stopIbex = async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/ibex/stop`, {
+        method: 'POST'
+      });
+      if (res.ok) {
+        setIbexEnabled(false);
+        setIbexStatus('idle');
+        setIbexJobId(null);
+        setIbexNodeName(null);
+      }
+    } catch (err) {
+      setErrorMessage(err.message);
+    }
+  };
+
   const canvasRef = useRef(null);
   const intervalRef = useRef(null);
 
@@ -77,6 +298,7 @@ function App() {
           mode: simMode,
           emitter_active: emitterActive,
           spawn_interval: spawnInterval,
+          spawn_number: spawnNumber,
           max_agents: maxAgents,
           disturber_ratio: disturberRatio,
           num_initial_fillers: numInitialFillers,
@@ -109,6 +331,8 @@ function App() {
   // Step simulation
   const stepSim = async () => {
     try {
+      // Auto-batch steps for IBEX HPC mode to maximize throughput over network tunnel
+      const effectiveSteps = (ibexStatus === 'running' && stepsCount === 1) ? 3 : stepsCount;
       const res = await fetch(`${BACKEND_URL}/step`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -125,27 +349,28 @@ function App() {
             weight_aggressive_charge: r.weight_aggressive_charge,
             weight_social_talking: r.weight_social_talking
           })),
-          zone_grid: zoneGrid
+          zone_grid: zoneGrid,
+          steps_count: effectiveSteps
         })
       });
       if (!res.ok) throw new Error("Step request failed.");
       const data = await res.json();
       
-      setCurrentStep(data.step);
-      setSimTime(data.time);
-      setCollisions(data.collisions);
-      setMetrics(data.metrics);
-      setAgents(data.agents);
+      setCurrentStep(data.step || 0);
+      setSimTime(data.time || 0);
+      setCollisions(data.collisions || 0);
+      setMetrics(data.metrics || { normal: 0, panicked: 0, annoyed: 0, fighting: 0, talking: 0 });
+      setAgents(data.agents || []);
 
       // Append to chart history (keep last 80 steps)
       setHistory(prev => {
         const next = [...prev, {
-          step: data.step,
-          panicked: data.metrics.panicked,
-          annoyed: data.metrics.annoyed,
-          normal: data.metrics.normal,
-          fighting: data.metrics.fighting,
-          talking: data.metrics.talking
+          step: data.step || 0,
+          panicked: data.metrics?.panicked || 0,
+          annoyed: data.metrics?.annoyed || 0,
+          normal: data.metrics?.normal || 0,
+          fighting: data.metrics?.fighting || 0,
+          talking: data.metrics?.talking || 0
         }];
         if (next.length > 80) next.shift();
         return next;
@@ -218,9 +443,14 @@ function App() {
 
     const loop = async () => {
       if (!active) return;
-      await stepSim();
+      try {
+        await stepSim();
+      } catch (e) {
+        console.warn('Step failed in play loop:', e);
+      }
       if (active) {
-        timeoutId = setTimeout(loop, 100); // Step every 100ms after previous step resolves
+        // Trigger next frame immediately upon response completion
+        timeoutId = setTimeout(loop, 0);
       }
     };
 
@@ -232,7 +462,7 @@ function App() {
       active = false;
       if (timeoutId) clearTimeout(timeoutId);
     };
-  }, [isPlaying]);
+  }, [isPlaying, ibexStatus]);
 
   // Render canvas graphics
   useEffect(() => {
@@ -450,26 +680,28 @@ function App() {
     }
 
     // 6. Draw agent connection lines for active conversation partners
-    agents.forEach(agent => {
-      if (agent.reaction === 'talking') {
-        // Find talking partner: nearest talking agent within 1.4 meters
-        const partner = agents.find(a => 
-          a.reaction === 'talking' && 
-          a.id !== agent.id && 
-          Math.hypot(a.x - agent.x, a.y - agent.y) < 1.4
-        );
-        if (partner && agent.id < partner.id) {
-          ctx.strokeStyle = 'rgba(168, 85, 247, 0.4)';
-          ctx.lineWidth = 2;
-          ctx.setLineDash([3, 3]);
-          ctx.beginPath();
-          ctx.moveTo(agent.x * scale, agent.y * scale);
-          ctx.lineTo(partner.x * scale, partner.y * scale);
-          ctx.stroke();
-          ctx.setLineDash([]);
+    if (agents.length < 500) {
+      agents.forEach(agent => {
+        if (agent.reaction === 'talking') {
+          // Find talking partner: nearest talking agent within 1.4 meters
+          const partner = agents.find(a => 
+            a.reaction === 'talking' && 
+            a.id !== agent.id && 
+            Math.hypot(a.x - agent.x, a.y - agent.y) < 1.4
+          );
+          if (partner && agent.id < partner.id) {
+            ctx.strokeStyle = 'rgba(168, 85, 247, 0.4)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(agent.x * scale, agent.y * scale);
+            ctx.lineTo(partner.x * scale, partner.y * scale);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
         }
-      }
-    });
+      });
+    }
 
     // 7. Draw Agents
     agents.forEach(agent => {
@@ -749,14 +981,15 @@ function App() {
 
   // SVG Line Chart coordinates computation
   const getSvgChartPoints = (key) => {
-    if (history.length === 0) return '';
+    if (!history || history.length === 0) return '';
     const chartW = 350;
     const chartH = 150;
-    const maxVal = Math.max(...history.map(h => Math.max(h.panicked, h.annoyed, h.normal, h.fighting || 0, h.talking || 0, 10)), 15);
+    const maxVal = Math.max(...history.map(h => Math.max(h?.panicked || 0, h?.annoyed || 0, h?.normal || 0, h?.fighting || 0, h?.talking || 0, 10)), 15);
     
     return history.map((h, i) => {
+      const val = h?.[key] || 0;
       const x = (i / (history.length - 1)) * chartW;
-      const y = chartH - (h[key] / maxVal) * chartH;
+      const y = chartH - (val / (maxVal || 15)) * chartH;
       return `${x},${y}`;
     }).join(' ');
   };
@@ -778,7 +1011,7 @@ function App() {
           <h3>Simulation Status</h3>
           <div className="status-metrics">
             <span className="metric-tag">Step: <strong>{currentStep}</strong></span>
-            <span className="metric-tag">Time: <strong>{simTime.toFixed(1)}s</strong></span>
+            <span className="metric-tag">Time: <strong>{(typeof simTime === 'number' ? simTime : 0).toFixed(1)}s</strong></span>
             <span className="metric-tag">Collisions: <strong>{collisions}</strong></span>
           </div>
         </div>
@@ -789,8 +1022,22 @@ function App() {
             {isPlaying ? '⏸️ Pause' : '▶️ Play Sim'}
           </button>
           <button className="btn-control btn-secondary" onClick={stepSim} disabled={isPlaying}>
-            ⏭️ Single Step
+            {stepsCount > 1 ? `⏭️ Step (${stepsCount}x)` : '⏭️ Single Step'}
           </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: '5px' }}>
+            <label style={{ fontSize: '0.85rem', color: 'rgba(255, 255, 255, 0.7)', margin: 0 }}>Batch Steps:</label>
+            <input 
+              type="number" 
+              min="1" 
+              max="100" 
+              value={stepsCount} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setStepsCount(isNaN(val) || val < 1 ? 1 : val);
+              }} 
+              style={{ width: '60px', padding: '6px 8px', borderRadius: '4px', border: '1px solid var(--border-color)', background: 'rgba(255,255,255,0.05)', color: 'white', textAlign: 'center' }} 
+            />
+          </div>
         </div>
 
         <div className="toolbar-section options">
@@ -898,6 +1145,220 @@ function App() {
       <main className="dashboard-grid">
         {/* Left Side: Setup & Settings Panel */}
         <section className="glass-panel settings-panel">
+          {/* Backend Server Live Event Logs Panel */}
+          <div className="ibex-panel" style={{ marginBottom: '15px' }}>
+            <h3 style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 0 10px 0' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#38bdf8', boxShadow: '0 0 8px #38bdf8' }}></span>
+                📜 Backend Server Event Logs
+              </span>
+              <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 'normal' }}>
+                {serverLogs.length} logs
+              </span>
+            </h3>
+
+            <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+              <button 
+                className="btn-tool btn-secondary" 
+                style={{ padding: '2px 8px', fontSize: '10px' }}
+                onClick={() => setServerLogs([])}
+              >
+                🧹 Clear
+              </button>
+              <button 
+                className="btn-tool btn-secondary" 
+                style={{ padding: '2px 8px', fontSize: '10px' }}
+                onClick={() => setShowServerLogs(!showServerLogs)}
+              >
+                {showServerLogs ? '🙈 Hide Console' : '👁️ Show Console'}
+              </button>
+            </div>
+
+            {showServerLogs && (
+              <div 
+                ref={logConsoleRef}
+                style={{
+                  padding: '8px 10px',
+                  background: '#030712',
+                  border: '1px solid #1e293b',
+                  borderRadius: '6px',
+                  fontFamily: 'Consolas, Monaco, "Andale Mono", monospace',
+                  fontSize: '10px',
+                  maxHeight: '160px',
+                  overflowY: 'auto',
+                  textAlign: 'left',
+                  color: '#e2e8f0',
+                  whiteSpace: 'pre-wrap',
+                  lineHeight: '1.45'
+                }}
+              >
+                {serverLogs.length === 0 ? (
+                  <div style={{ color: '#475569', fontStyle: 'italic' }}>Listening for backend simulation logs...</div>
+                ) : (
+                  serverLogs.map((log, index) => {
+                    let color = '#cbd5e1';
+                    if (log.includes('[INIT]')) color = '#38bdf8';      // cyan
+                    else if (log.includes('[SPAWN]')) color = '#4ade80'; // green
+                    else if (log.includes('[ANOMALY]')) color = '#fb923c'; // orange
+                    else if (log.includes('[INJECT]')) color = '#f43f5e';  // red/pink
+                    else if (log.includes('[STEP]')) color = '#c084fc';    // purple
+                    else if (log.includes('[ERROR]')) color = '#ef4444';   // bright red
+
+                    return (
+                      <div key={index} style={{ color: color, marginBottom: '2px', wordBreak: 'break-word' }}>
+                        {log}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* IBEX HPC Acceleration Card */}
+          <div className="ibex-panel">
+            <h3 style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 0 10px 0' }}>
+              <span>🚀 IBEX Cluster Backend</span>
+              <span className={`status-badge ${ibexStatus}`}>
+                {ibexStatus}
+              </span>
+            </h3>
+            
+            <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <input 
+                type="checkbox" 
+                id="ibex-enable"
+                checked={ibexEnabled} 
+                onChange={e => {
+                  const checked = e.target.checked;
+                  setIbexEnabled(checked);
+                  if (!checked) {
+                    stopIbex();
+                  }
+                }} 
+              />
+              <label htmlFor="ibex-enable" style={{ margin: 0, cursor: 'pointer' }}>Enable IBEX Acceleration</label>
+            </div>
+
+            {ibexEnabled && (
+              <div className="ibex-details">
+                <div className="form-group">
+                  <label>Username</label>
+                  <input 
+                    type="text" 
+                    value={ibexUsername} 
+                    onChange={e => setIbexUsername(e.target.value)} 
+                    disabled={ibexStatus === 'running' || ibexStatus === 'connecting' || ibexStatus === 'syncing' || ibexStatus === 'queued'}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Password</label>
+                  <input 
+                    type="password" 
+                    value={ibexPassword} 
+                    onChange={e => setIbexPassword(e.target.value)} 
+                    disabled={ibexStatus === 'running' || ibexStatus === 'connecting' || ibexStatus === 'syncing' || ibexStatus === 'queued'}
+                  />
+                </div>
+                <div className="form-group select">
+                  <label>GPU Target</label>
+                  <select 
+                    value={ibexGpu} 
+                    onChange={e => setIbexGpu(e.target.value)} 
+                    disabled={ibexStatus === 'running' || ibexStatus === 'connecting' || ibexStatus === 'syncing' || ibexStatus === 'queued'}
+                  >
+                    <option value="auto">⚡ Auto-Select (Fastest Queue)</option>
+                    <option value="rtx2080ti">RTX 2080 Ti</option>
+                    <option value="gtx1080ti">GTX 1080 Ti</option>
+                    <option value="v100">Tesla V100</option>
+                    <option value="a100">A100 Tensor Core</option>
+                  </select>
+                </div>
+
+                <div className="form-row">
+                  <div className="form-group inline">
+                    <label>Memory (GB)</label>
+                    <input 
+                      type="number" 
+                      min="8" 
+                      max="256" 
+                      value={ibexMem} 
+                      onChange={e => {
+                        const val = Number(e.target.value);
+                        setIbexMem(isNaN(val) || val < 8 ? 16 : val);
+                      }} 
+                      disabled={ibexStatus === 'running' || ibexStatus === 'connecting' || ibexStatus === 'syncing' || ibexStatus === 'queued'}
+                    />
+                  </div>
+                  <div className="form-group inline">
+                    <label>CPU Cores</label>
+                    <input 
+                      type="number" 
+                      min="1" 
+                      max="64" 
+                      value={ibexCpus} 
+                      onChange={e => {
+                        const val = Number(e.target.value);
+                        setIbexCpus(isNaN(val) || val < 1 ? 4 : val);
+                      }} 
+                      disabled={ibexStatus === 'running' || ibexStatus === 'connecting' || ibexStatus === 'syncing' || ibexStatus === 'queued'}
+                    />
+                  </div>
+                </div>
+                
+                <div className="ibex-actions" style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
+                  {ibexStatus === 'idle' || ibexStatus === 'failed' || ibexStatus === 'disconnected' ? (
+                    <button className="btn-tool btn-primary" onClick={startIbex} style={{ flex: 1 }}>
+                      ⚡ Connect & Launch
+                    </button>
+                  ) : (
+                    <button className="btn-tool btn-danger" onClick={stopIbex} style={{ flex: 1 }}>
+                      🛑 Stop Backend
+                    </button>
+                  )}
+                  <button 
+                    className="btn-tool btn-secondary" 
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setShowLogs(!showLogs);
+                    }}
+                  >
+                    {showLogs ? 'Hide Logs' : 'Show Logs'}
+                  </button>
+                </div>
+
+                {ibexJobId && (
+                  <div className="ibex-info-block" style={{ marginTop: '10px', fontSize: '11px', color: '#9ca3af' }}>
+                    <div><strong>Job ID:</strong> {ibexJobId}</div>
+                    {ibexNodeName && <div><strong>Node:</strong> {ibexNodeName}</div>}
+                  </div>
+                )}
+
+                {showLogs && ibexLogs && ibexLogs.length > 0 && (
+                  <div className="ibex-log-console" style={{
+                    marginTop: '10px',
+                    padding: '8px',
+                    background: '#1e293b',
+                    border: '1px solid #334155',
+                    borderRadius: '4px',
+                    fontFamily: 'monospace',
+                    fontSize: '10px',
+                    maxHeight: '120px',
+                    overflowY: 'auto',
+                    textAlign: 'left',
+                    color: '#34d399',
+                    whiteSpace: 'pre-wrap'
+                  }}>
+                    {ibexLogs.map((log, index) => (
+                      <div key={index}>{log}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            <hr className="divider" style={{ margin: '15px 0' }} />
+          </div>
+
           <h3>Simulation Setup</h3>
           
           <div className="form-group select">
@@ -916,29 +1377,71 @@ function App() {
             </select>
           </div>
           
-          <div className="form-group">
-            <label>Spawn Interval (Steps): <span>{spawnInterval}</span></label>
-            <input type="range" min="2" max="15" value={spawnInterval} onChange={e => setSpawnInterval(Number(e.target.value))} />
+          <div className="form-row">
+            <div className="form-group inline">
+              <label>Spawn Interval (s)</label>
+              <input 
+                type="number" 
+                min="2" 
+                max="15" 
+                value={spawnInterval} 
+                onChange={e => {
+                  const val = Number(e.target.value);
+                  setSpawnInterval(isNaN(val) || val < 2 ? 2 : val > 15 ? 15 : val);
+                }} 
+              />
+            </div>
+            <div className="form-group inline">
+              <label>Spawn Number</label>
+              <input 
+                type="number" 
+                min="1" 
+                max="1000" 
+                value={spawnNumber} 
+                onChange={e => {
+                  const val = Number(e.target.value);
+                  setSpawnNumber(isNaN(val) || val < 1 ? 1 : val > 1000 ? 1000 : val);
+                }} 
+              />
+            </div>
           </div>
 
           <div className="form-group">
-            <label>Max Crowd Size: <span>{maxAgents}</span></label>
-            <input type="range" min="10" max="60" value={maxAgents} onChange={e => setMaxAgents(Number(e.target.value))} />
+            <label>Max Crowd Size</label>
+            <input 
+              type="number" 
+              min="10" 
+              max="10000" 
+              value={maxAgents} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setMaxAgents(isNaN(val) || val < 10 ? 10 : val > 10000 ? 10000 : val);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Anomaly Ratio: <span>{Math.round(disturberRatio * 100)}%</span></label>
-            <input type="range" min="0.0" max="0.5" step="0.05" value={disturberRatio} onChange={e => setDisturberRatio(Number(e.target.value))} />
+            <label>Anomaly Ratio (%)</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="100" 
+              value={Math.round(disturberRatio * 100)} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setDisturberRatio(isNaN(val) || val < 0 ? 0 : val > 100 ? 1.0 : val / 100);
+              }} 
+            />
           </div>
 
           <div className="form-row">
             <div className="form-group inline">
               <label>Initial Fillers</label>
-              <input type="number" min="0" max="30" value={numInitialFillers} onChange={e => setNumInitialFillers(Number(e.target.value))} />
+              <input type="number" min="0" max="10000" value={numInitialFillers} onChange={e => setNumInitialFillers(Number(e.target.value))} />
             </div>
             <div className="form-group inline">
               <label>Initial Anomalies</label>
-              <input type="number" min="0" max="10" value={numInitialAnomalies} onChange={e => setNumInitialAnomalies(Number(e.target.value))} />
+              <input type="number" min="0" max="5000" value={numInitialAnomalies} onChange={e => setNumInitialAnomalies(Number(e.target.value))} />
             </div>
           </div>
 
@@ -946,31 +1449,77 @@ function App() {
           <h3>Group Setup</h3>
 
           <div className="form-group">
-            <label>Grouping Ratio: <span>{Math.round(groupingRatio * 100)}%</span></label>
-            <input type="range" min="0.0" max="1.0" step="0.1" value={groupingRatio} onChange={e => setGroupingRatio(Number(e.target.value))} />
+            <label>Grouping Ratio (%)</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="100" 
+              value={Math.round(groupingRatio * 100)} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setGroupingRatio(isNaN(val) || val < 0 ? 0 : val > 100 ? 1 : val / 100);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Group Size: <span>{groupSize}</span></label>
-            <input type="range" min="2" max="5" value={groupSize} onChange={e => setGroupSize(Number(e.target.value))} />
+            <label>Group Size</label>
+            <input 
+              type="number" 
+              min="2" 
+              max="100" 
+              value={groupSize} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setGroupSize(isNaN(val) || val < 2 ? 2 : val > 100 ? 100 : val);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Cohesion Strength: <span>{cohesionStrength.toFixed(1)}</span></label>
-            <input type="range" min="0.0" max="2.0" step="0.2" value={cohesionStrength} onChange={e => setCohesionStrength(Number(e.target.value))} />
+            <label>Cohesion Strength</label>
+            <input 
+              type="number" 
+              min="0.0" 
+              max="5.0" 
+              step="0.1" 
+              value={cohesionStrength} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setCohesionStrength(isNaN(val) || val < 0.0 ? 0.0 : val > 5.0 ? 5.0 : val);
+              }} 
+            />
           </div>
 
           <hr className="divider" />
           <h3>Smart Agent Grouping</h3>
 
           <div className="form-group">
-            <label>Anomaly Grouping Ratio: <span>{Math.round(anomalyGroupingRatio * 100)}%</span></label>
-            <input type="range" min="0.0" max="1.0" step="0.1" value={anomalyGroupingRatio} onChange={e => setAnomalyGroupingRatio(Number(e.target.value))} />
+            <label>Anomaly Grouping Ratio (%)</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="100" 
+              value={Math.round(anomalyGroupingRatio * 100)} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setAnomalyGroupingRatio(isNaN(val) || val < 0 ? 0 : val > 100 ? 1 : val / 100);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Anomaly Group Size: <span>{anomalyGroupSize}</span></label>
-            <input type="range" min="2" max="5" value={anomalyGroupSize} onChange={e => setAnomalyGroupSize(Number(e.target.value))} />
+            <label>Anomaly Group Size</label>
+            <input 
+              type="number" 
+              min="2" 
+              max="100" 
+              value={anomalyGroupSize} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setAnomalyGroupSize(isNaN(val) || val < 2 ? 2 : val > 100 ? 100 : val);
+              }} 
+            />
           </div>
 
           <div className="toggle-group">
@@ -984,33 +1533,93 @@ function App() {
           <h3>Anomaly Ratios</h3>
 
           <div className="form-group">
-            <label>Normal Path Weight: <span>{weightNormal}</span></label>
-            <input type="range" min="0" max="1" step="0.1" value={weightNormal} onChange={e => setWeightNormal(Number(e.target.value))} />
+            <label>Normal Path Weight</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="1" 
+              step="0.1" 
+              value={weightNormal} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setWeightNormal(isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Slowing Down Weight: <span>{weightSlowing}</span></label>
-            <input type="range" min="0" max="1" step="0.1" value={weightSlowing} onChange={e => setWeightSlowing(Number(e.target.value))} />
+            <label>Slowing Down Weight</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="1" 
+              step="0.1" 
+              value={weightSlowing} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setWeightSlowing(isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Opposite Direction Weight: <span>{weightOpposite}</span></label>
-            <input type="range" min="0" max="1" step="0.1" value={weightOpposite} onChange={e => setWeightOpposite(Number(e.target.value))} />
+            <label>Opposite Direction Weight</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="1" 
+              step="0.1" 
+              value={weightOpposite} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setWeightOpposite(isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Stopped Suddenly Weight: <span>{weightStopped}</span></label>
-            <input type="range" min="0" max="1" step="0.1" value={weightStopped} onChange={e => setWeightStopped(Number(e.target.value))} />
+            <label>Stopped Suddenly Weight</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="1" 
+              step="0.1" 
+              value={weightStopped} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setWeightStopped(isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Aggressive Charge Weight: <span>{weightCharge}</span></label>
-            <input type="range" min="0" max="1" step="0.1" value={weightCharge} onChange={e => setWeightCharge(Number(e.target.value))} />
+            <label>Aggressive Charge Weight</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="1" 
+              step="0.1" 
+              value={weightCharge} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setWeightCharge(isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val);
+              }} 
+            />
           </div>
 
           <div className="form-group">
-            <label>Social Talking Weight: <span>{weightTalking}</span></label>
-            <input type="range" min="0" max="1" step="0.1" value={weightTalking} onChange={e => setWeightTalking(Number(e.target.value))} />
+            <label>Social Talking Weight</label>
+            <input 
+              type="number" 
+              min="0" 
+              max="1" 
+              step="0.1" 
+              value={weightTalking} 
+              onChange={e => {
+                const val = Number(e.target.value);
+                setWeightTalking(isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val);
+              }} 
+            />
           </div>
 
           {selectedRegionId !== null && (
@@ -1030,51 +1639,99 @@ function App() {
                 return (
                   <div className="region-config-panel">
                     <div className="form-group">
-                      <label>Normal Path Weight: <span>{region.weight_moving_normal}</span></label>
-                      <input type="range" min="0" max="1" step="0.1" value={region.weight_moving_normal} onChange={e => {
-                        const val = Number(e.target.value);
-                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_moving_normal: val } : r));
-                      }} />
+                      <label>Normal Path Weight</label>
+                      <input 
+                        type="number" 
+                        min="0" 
+                        max="1" 
+                        step="0.1" 
+                        value={region.weight_moving_normal} 
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          const safeVal = isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val;
+                          setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_moving_normal: safeVal } : r));
+                        }} 
+                      />
                     </div>
 
                     <div className="form-group">
-                      <label>Slowing Down Weight: <span>{region.weight_slowing_down}</span></label>
-                      <input type="range" min="0" max="1" step="0.1" value={region.weight_slowing_down} onChange={e => {
-                        const val = Number(e.target.value);
-                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_slowing_down: val } : r));
-                      }} />
+                      <label>Slowing Down Weight</label>
+                      <input 
+                        type="number" 
+                        min="0" 
+                        max="1" 
+                        step="0.1" 
+                        value={region.weight_slowing_down} 
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          const safeVal = isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val;
+                          setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_slowing_down: safeVal } : r));
+                        }} 
+                      />
                     </div>
 
                     <div className="form-group">
-                      <label>Opposite Direction Weight: <span>{region.weight_going_opposite}</span></label>
-                      <input type="range" min="0" max="1" step="0.1" value={region.weight_going_opposite} onChange={e => {
-                        const val = Number(e.target.value);
-                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_going_opposite: val } : r));
-                      }} />
+                      <label>Opposite Direction Weight</label>
+                      <input 
+                        type="number" 
+                        min="0" 
+                        max="1" 
+                        step="0.1" 
+                        value={region.weight_going_opposite} 
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          const safeVal = isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val;
+                          setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_going_opposite: safeVal } : r));
+                        }} 
+                      />
                     </div>
 
                     <div className="form-group">
-                      <label>Stopped Suddenly Weight: <span>{region.weight_stopped_suddenly}</span></label>
-                      <input type="range" min="0" max="1" step="0.1" value={region.weight_stopped_suddenly} onChange={e => {
-                        const val = Number(e.target.value);
-                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_stopped_suddenly: val } : r));
-                      }} />
+                      <label>Stopped Suddenly Weight</label>
+                      <input 
+                        type="number" 
+                        min="0" 
+                        max="1" 
+                        step="0.1" 
+                        value={region.weight_stopped_suddenly} 
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          const safeVal = isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val;
+                          setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_stopped_suddenly: safeVal } : r));
+                        }} 
+                      />
                     </div>
 
                     <div className="form-group">
-                      <label>Aggressive Charge Weight: <span>{region.weight_aggressive_charge}</span></label>
-                      <input type="range" min="0" max="1" step="0.1" value={region.weight_aggressive_charge} onChange={e => {
-                        const val = Number(e.target.value);
-                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_aggressive_charge: val } : r));
-                      }} />
+                      <label>Aggressive Charge Weight</label>
+                      <input 
+                        type="number" 
+                        min="0" 
+                        max="1" 
+                        step="0.1" 
+                        value={region.weight_aggressive_charge} 
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          const safeVal = isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val;
+                          setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_aggressive_charge: safeVal } : r));
+                        }} 
+                      />
                     </div>
 
                     <div className="form-group">
-                      <label>Social Talking Weight: <span>{region.weight_social_talking}</span></label>
-                      <input type="range" min="0" max="1" step="0.1" value={region.weight_social_talking} onChange={e => {
-                        const val = Number(e.target.value);
-                        setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_social_talking: val } : r));
-                      }} />
+                      <label>Social Talking Weight</label>
+                      <input 
+                        type="number" 
+                        min="0" 
+                        max="1" 
+                        step="0.1" 
+                        value={region.weight_social_talking} 
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          const safeVal = isNaN(val) || val < 0 ? 0 : val > 1 ? 1 : val;
+                          setAnomalyRegions(prev => prev.map(r => r.id === selectedRegionId ? { ...r, weight_social_talking: safeVal } : r));
+                        }} 
+                      />
                     </div>
                   </div>
                 );
@@ -1085,6 +1742,86 @@ function App() {
 
         {/* Middle Side: Simulation Viewer Canvas */}
         <section className="canvas-container">
+          {/* Top 3D Exporter Bar above Canvas */}
+          <div className="canvas-export-bar">
+            <div className="export-bar-title">
+              <span className="export-icon">🎬</span>
+              <span className="export-label">3D Scene Exporter</span>
+            </div>
+
+            <div className="export-bar-controls">
+              <label className="checkbox-label export-range-check">
+                <input 
+                  type="checkbox" 
+                  checked={exportAutoSchedule} 
+                  onChange={e => handleToggleAutoSchedule(e.target.checked)} 
+                />
+                <span>Range (n → n+t)</span>
+              </label>
+
+              {exportAutoSchedule && (
+                <div className="export-range-inputs">
+                  <span className="range-label">n:</span>
+                  <input 
+                    type="number" 
+                    className="range-input"
+                    min="0" 
+                    value={exportStartStep} 
+                    onChange={e => handleUpdateExportRange(Number(e.target.value), exportDuration)} 
+                    title="Start Step (n)"
+                  />
+                  <span className="range-label">+t:</span>
+                  <input 
+                    type="number" 
+                    className="range-input"
+                    min="10" 
+                    value={exportDuration} 
+                    onChange={e => handleUpdateExportRange(exportStartStep, Number(e.target.value))} 
+                    title="Duration Window (t steps)"
+                  />
+                </div>
+              )}
+
+              <div className="export-status-pill">
+                {exportBufferStats.is_recording ? 
+                  <span className="badge-active">🔴 Recording ({exportBufferStats.recorded_frames}f)</span> : 
+                  <span className="badge-idle">⏸️ Idle ({exportBufferStats.recorded_frames}f)</span>
+                }
+              </div>
+
+              <div className="export-bar-actions">
+                {!exportBufferStats.is_recording ? (
+                  <button className="btn-primary btn-sm" onClick={handleStartRecording} title="Start Trajectory Recording">🔴 Record</button>
+                ) : (
+                  <button className="btn-warning btn-sm" onClick={handleStopRecording} title="Stop Trajectory Recording">⏹️ Stop</button>
+                )}
+
+                <div className="export-dropdown-wrapper">
+                  <select 
+                    className="export-format-select"
+                    value={selectedExportFormat}
+                    onChange={e => setSelectedExportFormat(e.target.value)}
+                    title="Select 3D Export Format"
+                  >
+                    <option value="parquet">📦 Apache Parquet (.parquet)</option>
+                    <option value="npz">⚡ Compressed NumPy (.npz)</option>
+                    <option value="bin">⚡ Packed Binary (.bin)</option>
+                    <option value="json_gz">📦 Compressed JSON (.json.gz)</option>
+                    <option value="json">🎬 3D Keyframes (.json)</option>
+                    <option value="csv">📊 3D Point Cloud (.csv)</option>
+                  </select>
+                  <button 
+                    className="btn-success btn-sm export-download-btn" 
+                    onClick={handleDownloadSelectedFormat} 
+                    title="Download 3D Trajectory Data in Selected Format"
+                  >
+                    📥 Export Data
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="canvas-header">
             <span className="coordinate-indicator">Cursor: X: {cursorPos.x}m, Y: {cursorPos.y}m</span>
             <div className="legend-items">
@@ -1122,7 +1859,7 @@ function App() {
             </div>
             <div className="stat-card">
               <span className="stat-label">Elapsed Time</span>
-              <span className="stat-value">{simTime.toFixed(1)}s</span>
+              <span className="stat-value">{(typeof simTime === 'number' ? simTime : 0).toFixed(1)}s</span>
             </div>
             <div className="stat-card alert">
               <span className="stat-label">Collisions</span>
@@ -1172,6 +1909,110 @@ function App() {
             </div>
           </div>
 
+          {/* Resource Monitor */}
+          <div className="chart-box" style={{ marginTop: '12px' }}>
+            <h4 
+              onClick={() => setShowResources(!showResources)}
+              style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: 0 }}
+            >
+              <span>📊 Resource Monitor</span>
+              <span style={{ fontSize: '11px', color: '#64748b' }}>{showResources ? '▼' : '▶'}</span>
+            </h4>
+            {showResources && resourceData && resourceData.cpu && (
+              <div style={{ marginTop: '10px' }}>
+                <div style={{ fontSize: '10px', color: '#64748b', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                  {resourceData.source === 'local' ? '🖥️ Local Machine' : `🚀 IBEX Node (${ibexNodeName || 'remote'})`}
+                </div>
+
+                {/* CPU */}
+                {resourceData.cpu && (
+                  <div style={{ marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '3px' }}>
+                      <span style={{ color: '#94a3b8' }}>CPU ({resourceData.cpu.cores || 0} cores)</span>
+                      <span style={{ color: (resourceData.cpu.percent || 0) > 80 ? '#f87171' : '#34d399' }}>{resourceData.cpu.percent || 0}%</span>
+                    </div>
+                    <div style={{ height: '6px', background: '#1e293b', borderRadius: '3px', overflow: 'hidden' }}>
+                      <div style={{
+                        height: '100%',
+                        width: `${Math.min(resourceData.cpu.percent || 0, 100)}%`,
+                        background: (resourceData.cpu.percent || 0) > 80 ? 'linear-gradient(90deg, #f87171, #ef4444)' : 'linear-gradient(90deg, #34d399, #10b981)',
+                        borderRadius: '3px',
+                        transition: 'width 0.5s ease'
+                      }} />
+                    </div>
+                  </div>
+                )}
+
+                {/* RAM */}
+                {resourceData.ram && (
+                  <div style={{ marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '3px' }}>
+                      <span style={{ color: '#94a3b8' }}>RAM</span>
+                      <span style={{ color: (resourceData.ram.percent || 0) > 80 ? '#f87171' : '#60a5fa' }}>
+                        {resourceData.ram.used_gb || 0} / {resourceData.ram.total_gb || 0} GB ({resourceData.ram.percent || 0}%)
+                      </span>
+                    </div>
+                    <div style={{ height: '6px', background: '#1e293b', borderRadius: '3px', overflow: 'hidden' }}>
+                      <div style={{
+                        height: '100%',
+                        width: `${Math.min(resourceData.ram.percent || 0, 100)}%`,
+                        background: (resourceData.ram.percent || 0) > 80 ? 'linear-gradient(90deg, #f87171, #ef4444)' : 'linear-gradient(90deg, #60a5fa, #3b82f6)',
+                        borderRadius: '3px',
+                        transition: 'width 0.5s ease'
+                      }} />
+                    </div>
+                  </div>
+                )}
+
+                {/* GPU */}
+                {resourceData.gpu ? (
+                  <div style={{ marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '3px' }}>
+                      <span style={{ color: '#94a3b8' }}>GPU ({resourceData.gpu.name || 'Unknown'})</span>
+                      <span style={{ color: (resourceData.gpu.mem_percent || 0) > 80 ? '#f87171' : '#a78bfa' }}>
+                        {resourceData.gpu.mem_used_mb || 0} / {resourceData.gpu.mem_total_mb || 0} MB ({resourceData.gpu.mem_percent || 0}%)
+                      </span>
+                    </div>
+                    <div style={{ height: '6px', background: '#1e293b', borderRadius: '3px', overflow: 'hidden' }}>
+                      <div style={{
+                        height: '100%',
+                        width: `${Math.min(resourceData.gpu.mem_percent || 0, 100)}%`,
+                        background: (resourceData.gpu.mem_percent || 0) > 80 ? 'linear-gradient(90deg, #f87171, #ef4444)' : 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
+                        borderRadius: '3px',
+                        transition: 'width 0.5s ease'
+                      }} />
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '11px', color: '#475569', marginBottom: '8px' }}>
+                    🚫 No GPU detected
+                  </div>
+                )}
+
+                {/* Process Memory */}
+                {resourceData.process && (
+                  <div style={{ 
+                    padding: '5px 8px',
+                    background: '#0f172a', 
+                    borderRadius: '4px', 
+                    fontSize: '10px',
+                    color: '#94a3b8',
+                    display: 'flex',
+                    justifyContent: 'space-between'
+                  }}>
+                    <span>Process RSS: <strong style={{ color: '#e2e8f0' }}>{resourceData.process.rss_mb || 0} MB</strong></span>
+                    <span>VMS: <strong style={{ color: '#e2e8f0' }}>{resourceData.process.vms_mb || 0} MB</strong></span>
+                  </div>
+                )}
+              </div>
+            )}
+            {showResources && !resourceData && (
+              <div style={{ marginTop: '8px', fontSize: '11px', color: '#475569' }}>
+                ⏳ Waiting for backend connection...
+              </div>
+            )}
+          </div>
+
           {/* Interactive Agent details or Inject Option */}
           <div className="details-section">
             {injectionCoords ? (
@@ -1180,7 +2021,7 @@ function App() {
                   <h4>Inject Abnormal Agent</h4>
                   <button className="btn-close" onClick={() => setInjectionCoords(null)}>✕</button>
                 </div>
-                <p className="coords-text">Position: X: {injectionCoords.x.toFixed(1)}m, Y: {injectionCoords.y.toFixed(1)}m</p>
+                <p className="coords-text">Position: X: {(injectionCoords?.x || 0).toFixed(1)}m, Y: {(injectionCoords?.y || 0).toFixed(1)}m</p>
                 <div className="form-group select">
                   <label>Initial Behavioral State</label>
                   <select value={injectState} onChange={e => setInjectState(Number(e.target.value))}>
@@ -1203,39 +2044,39 @@ function App() {
                   <tbody>
                     <tr>
                       <td>Role Type</td>
-                      <td className={selectedAgent.type === 'anomaly' ? 'text-danger font-bold' : 'text-normal font-bold'}>
-                        {selectedAgent.type === 'anomaly' ? 'CEDRL Anomaly (Tier 2)' : 'EnvSocial-Diff (Tier 1)'}
+                      <td className={selectedAgent?.type === 'anomaly' ? 'text-danger font-bold' : 'text-normal font-bold'}>
+                        {selectedAgent?.type === 'anomaly' ? 'CEDRL Anomaly (Tier 2)' : 'EnvSocial-Diff (Tier 1)'}
                       </td>
                     </tr>
-                    {selectedAgent.group_id > 0 && (
+                    {selectedAgent?.group_id > 0 && (
                       <tr>
                         <td>Group Connection</td>
-                        <td className="text-normal font-bold">Group #{selectedAgent.group_id}</td>
+                        <td className="text-normal font-bold">Group #{selectedAgent?.group_id}</td>
                       </tr>
                     )}
                     <tr>
                       <td>Position</td>
-                      <td>X: {selectedAgent.x.toFixed(1)}m, Y: {selectedAgent.y.toFixed(1)}m</td>
+                      <td>X: {(selectedAgent?.x || 0).toFixed(1)}m, Y: {(selectedAgent?.y || 0).toFixed(1)}m</td>
                     </tr>
                     <tr>
                       <td>Velocity</td>
-                      <td>Vx: {selectedAgent.vx.toFixed(2)}m/s, Vy: {selectedAgent.vy.toFixed(2)}m/s</td>
+                      <td>Vx: {(selectedAgent?.vx || 0).toFixed(2)}m/s, Vy: {(selectedAgent?.vy || 0).toFixed(2)}m/s</td>
                     </tr>
                     <tr>
                       <td>Psychological state</td>
                       <td className={
-                        selectedAgent.reaction === 'panicked' ? 'text-panicked font-bold' : 
-                        selectedAgent.reaction === 'annoyed' ? 'text-annoyed font-bold' : 
-                        selectedAgent.reaction === 'talking' ? 'text-talking font-bold' :
-                        selectedAgent.reaction === 'fighting' ? 'text-fighting font-bold' : 'text-normal'
+                        selectedAgent?.reaction === 'panicked' ? 'text-panicked font-bold' : 
+                        selectedAgent?.reaction === 'annoyed' ? 'text-annoyed font-bold' : 
+                        selectedAgent?.reaction === 'talking' ? 'text-talking font-bold' :
+                        selectedAgent?.reaction === 'fighting' ? 'text-fighting font-bold' : 'text-normal'
                       }>
-                        {selectedAgent.reaction.toUpperCase()}
+                        {(selectedAgent?.reaction || 'normal').toUpperCase()}
                       </td>
                     </tr>
-                    {selectedAgent.type === 'anomaly' && (
+                    {selectedAgent?.type === 'anomaly' && (
                       <tr>
                         <td>Current Behavior</td>
-                        <td className="text-danger font-bold">{selectedAgent.state}</td>
+                        <td className="text-danger font-bold">{selectedAgent?.state}</td>
                       </tr>
                     )}
                   </tbody>

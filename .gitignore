@@ -61,3 +61,8 @@ venv.bak/
 *.sln
 *.sw?
 .DS_Store
+
+# IBEX cluster integration files
+/ibex_config.json
+/ibex_job_*.slurm
+/ibex_backend.log

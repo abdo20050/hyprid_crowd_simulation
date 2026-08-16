@@ -132,7 +132,7 @@ setup_project() {
     # PyTorch with CUDA 12.1 support
     conda run -n "$CONDA_ENV_NAME" pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
     # Core scientific requirements
-    conda run -n "$CONDA_ENV_NAME" pip install numpy scipy networkx matplotlib pandas opencv-python Pillow
+    conda run -n "$CONDA_ENV_NAME" pip install numpy scipy networkx matplotlib pandas pyarrow opencv-python Pillow
     # Generative, Diffusion, and RL backbones
     conda run -n "$CONDA_ENV_NAME" pip install diffusers transformers accelerate ftfy tensorboard uvicorn fastapi pydantic stable-baselines3 gymnasium
 
@@ -155,6 +155,14 @@ verify_project() {
     log_step "Verifying Simulation Health Check..."
     check_conda
     conda run -n "$CONDA_ENV_NAME" python "$WORKSPACE_DIR/verify_simulation.py"
+}
+
+# 4b. Export 3D Data phase
+export_3d_data() {
+    log_step "Running 3D Scene Trajectory Data Exporter..."
+    check_conda
+    shift || true
+    conda run --no-capture-output -n "$CONDA_ENV_NAME" python "$WORKSPACE_DIR/export_3d_simulation.py" "$@"
 }
 
 # 5. Run backend phase
@@ -219,6 +227,7 @@ show_help() {
     echo "Options:"
     echo "  --setup         Initialize environment, clone submodules, compile RVO2, install dependencies"
     echo "  --verify        Run the validation script and health-check"
+    echo "  --export-3d     Run simulation & export 3D trajectory data (JSON & CSV)"
     echo "  --run-backend   Start the FastAPI simulation backend server"
     echo "  --run-frontend  Start the React-Vite web GUI locally"
     echo "  --docker-build  Build Docker images for both frontend and backend"
@@ -243,6 +252,9 @@ main() {
             ;;
         --verify)
             verify_project
+            ;;
+        --export-3d)
+            export_3d_data "$@"
             ;;
         --run-backend)
             run_backend

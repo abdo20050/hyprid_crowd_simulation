@@ -23,7 +23,7 @@ class CEDRLAgent(BaseAgent):
         # Body collision radius threshold
         self.collision_threshold = 0.2 # meters
 
-    def compute_observation(self, spatial_ctx: SpatialContext, all_agents: List['BaseAgent']) -> np.ndarray:
+    def compute_observation(self, spatial_ctx: SpatialContext, all_agents: List['BaseAgent'], kdtree=None) -> np.ndarray:
         """
         Constructs the structured 130-dimensional observation state vector s_t:
         - Kinematics (5 dim)
@@ -99,7 +99,13 @@ class CEDRLAgent(BaseAgent):
         local_x_axis = self.heading
         local_y_axis = heading_perp
         
-        for other in all_agents:
+        if kdtree is not None:
+            indices = kdtree.query_ball_point(self.pos, 7.5) # local grid width is 10m, so max distance from center is 5 * sqrt(2) ~ 7.07m
+            agent_subset = [all_agents[idx] for idx in indices if all_agents[idx].id != self.id]
+        else:
+            agent_subset = all_agents
+            
+        for other in agent_subset:
             if other.id == self.id:
                 continue
                 

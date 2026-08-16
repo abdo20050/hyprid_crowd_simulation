@@ -1,0 +1,43 @@
+{
+  "hardware": "NVIDIA GeForce RTX 3050 Ti Laptop GPU (4.0 GB)",
+  "device": "cuda",
+  "pytorch_version": "2.5.1+cu121",
+  "cuda_available": true,
+  "benchmarks": [
+    {
+      "agents": 40,
+      "avg_ms": 41.8,
+      "min_ms": 25.9,
+      "max_ms": 65.5,
+      "fps": 23.9
+    },
+    {
+      "agents": 100,
+      "avg_ms": 76.7,
+      "min_ms": 59.1,
+      "max_ms": 92.7,
+      "fps": 13.0
+    },
+    {
+      "agents": 200,
+      "avg_ms": 149.6,
+      "min_ms": 137.8,
+      "max_ms": 191.4,
+      "fps": 6.7
+    },
+    {
+      "agents": 300,
+      "avg_ms": 297.5,
+      "min_ms": 259.8,
+      "max_ms": 337.0,
+      "fps": 3.4
+    },
+    {
+      "agents": 400,
+      "avg_ms": 482.0,
+      "min_ms": 432.0,
+      "max_ms": 558.7,
+      "fps": 2.1
+    }
+  ]
+}

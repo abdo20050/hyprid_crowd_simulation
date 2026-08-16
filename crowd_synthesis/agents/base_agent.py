@@ -43,6 +43,8 @@ class BaseAgent:
         self.radius = 0.3
         self.rvo_id = None
         self.group_id = 0
+        self.spawn_step = 0
+        self.spawn_time = 0.0
         
         # Distraction State variables
         self.state = state
