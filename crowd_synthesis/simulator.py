@@ -25,16 +25,7 @@ class CrowdSimulator:
         
         # 1. Initialize Spatial Context
         self.spatial_ctx = SpatialContext(width, height)
-        # Setup sample obstacles: outer boundaries
-        self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 1.0]), np.array([29.0, 1.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 1.0]), np.array([29.0, 29.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([29.0, 29.0]), np.array([1.0, 29.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([1.0, 29.0]), np.array([1.0, 1.0]))
-        # Setup inner obstacle (e.g. a column in the middle)
-        self.spatial_ctx.add_obstacle_boundary(np.array([14.0, 14.0]), np.array([16.0, 14.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([16.0, 14.0]), np.array([16.0, 16.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([16.0, 16.0]), np.array([14.0, 16.0]))
-        self.spatial_ctx.add_obstacle_boundary(np.array([14.0, 16.0]), np.array([14.0, 14.0]))
+        # Obstacles are set up by the backend via /initialize, not hardcoded here.
         
         # Setup sample OOI potential wells (kiosks/attractors)
         self.spatial_ctx.add_ooi(np.array([8.0, 8.0]), amplitude=6.0, sigma=1.5)
@@ -46,10 +37,7 @@ class CrowdSimulator:
         
         # 2. Initialize RVO Solver
         self.rvo_solver = RVOSolver(time_step=self.dt)
-        # Feed obstacles into RVO
-        self.rvo_solver.add_obstacle([(1.0, 1.0), (29.0, 1.0), (29.0, 29.0), (1.0, 29.0)]) # boundary
-        self.rvo_solver.add_obstacle([(14.0, 14.0), (16.0, 14.0), (16.0, 16.0), (14.0, 16.0)]) # column
-        self.rvo_solver.process_obstacles()
+        # RVO obstacles are set up by the backend via /initialize.
         
         # 3. Load Models
         self.unet_model = EnvSocialUNet(cond_dim=71).to(device)

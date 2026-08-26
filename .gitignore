@@ -36,6 +36,7 @@ MANIFEST
 venv/
 .venv/
 env/
+!crowd_synthesis/env/
 .env
 .venv/
 ENV/

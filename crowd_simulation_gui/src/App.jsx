@@ -1,55 +1,185 @@
-import React, { useState, useEffect, useRef } from 'react';
-import './App.css';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Alert,
+  AppBar,
+  Box,
+  Button,
+  IconButton,
+  ThemeProvider,
+  Toolbar,
+  Tooltip,
+  Typography,
+} from '@mui/material';
+import {
+  Brightness4,
+  Brightness7,
+  CropSquare,
+  Hexagon,
+  NearMe,
+  Pause,
+  PlayArrow,
+  SkipNext,
+  Backspace,
+  PanoramaFishEye,
+  Square,
+} from '@mui/icons-material';
+import CssBaseline from '@mui/material/CssBaseline';
+import theme, { PEDFLOW } from './theme';
+import SimulationCanvas from './components/SimulationCanvas';
+import PropertiesPanel from './components/PropertiesPanel';
 
 const BACKEND_URL = 'http://localhost:8000';
 
+const LEGEND = [
+  { label: 'Normal', color: PEDFLOW.cyan },
+  { label: 'Annoyed', color: PEDFLOW.magenta },
+  { label: 'Panicked', color: PEDFLOW.yellow },
+  { label: 'Talking', color: PEDFLOW.purple },
+  { label: 'Fighting', color: PEDFLOW.red },
+  { label: 'Anomaly', color: PEDFLOW.red },
+];
+
 function App() {
-  // Sim Configuration States
-  const [width, setWidth] = useState(30.0);
-  const [height, setHeight] = useState(30.0);
   const [emitterActive, setEmitterActive] = useState(true);
   const [spawnInterval, setSpawnInterval] = useState(4);
   const [maxAgents, setMaxAgents] = useState(35);
   const [disturberRatio, setDisturberRatio] = useState(0.2);
   const [numInitialFillers, setNumInitialFillers] = useState(8);
   const [numInitialAnomalies, setNumInitialAnomalies] = useState(2);
-  
-  // Walking Group parameters
   const [groupingRatio, setGroupingRatio] = useState(0.3);
   const [groupSize, setGroupSize] = useState(3);
   const [cohesionStrength, setCohesionStrength] = useState(0.8);
+  const [anomalyGroupingRatio, setAnomalyGroupingRatio] = useState(0.0);
+  const [anomalyGroupSize, setAnomalyGroupSize] = useState(2);
+  const [weightMovingNormal, setWeightMovingNormal] = useState(0.2);
+  const [weightSlowingDown, setWeightSlowingDown] = useState(0.2);
+  const [weightGoingOpposite, setWeightGoingOpposite] = useState(0.2);
+  const [weightStoppedSuddenly, setWeightStoppedSuddenly] = useState(0.2);
+  const [weightAggressiveCharge, setWeightAggressiveCharge] = useState(0.2);
+  const [weightSocialTalking, setWeightSocialTalking] = useState(0.2);
 
-  // Live simulation states
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const [simTime, setSimTime] = useState(0.0);
   const [collisions, setCollisions] = useState(0);
   const [metrics, setMetrics] = useState({ normal: 0, panicked: 0, annoyed: 0, fighting: 0, talking: 0 });
   const [agents, setAgents] = useState([]);
-  
-  // Historical metrics for charting (array of {step, panicked, annoyed, normal, fighting, talking})
+  const [agentsSpawned, setAgentsSpawned] = useState(0);
   const [history, setHistory] = useState([]);
 
-  // UI state variables
   const [cursorPos, setCursorPos] = useState({ x: 0, y: 0 });
   const [injectionCoords, setInjectionCoords] = useState(null);
-  const [injectState, setInjectState] = useState(3); // Stopped Suddenly by default
   const [selectedAgent, setSelectedAgent] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+  const [isLightBg, setIsLightBg] = useState(false);
+  const [drawingTool, setDrawingTool] = useState('select');
 
-  const canvasRef = useRef(null);
+  const [walkableArea, setWalkableArea] = useState({ x1: 1, y1: 10, x2: 29, y2: 20 });
+  const [walkablePolygons, setWalkablePolygons] = useState([]);
+  const [obstacles, setObstacles] = useState([]);
+  const [obstaclesModified, setObstaclesModified] = useState(false);
+  const [emitterPos, setEmitterPos] = useState({ x: 3, y: 15 });
+  const [goalPos, setGoalPos] = useState({ x: 27, y: 15 });
+  const [anomalyArea, setAnomalyArea] = useState({ x1: 15, y1: 11, x2: 22, y2: 19 });
+
+  const [activeTab, setActiveTab] = useState(0);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const [batchResults, setBatchResults] = useState(null);
+  const [replayRunIndex, setReplayRunIndex] = useState(null);
+  const [replayFrameIndex, setReplayFrameIndex] = useState(0);
+  const [isReplayPlaying, setIsReplayPlaying] = useState(false);
+
   const intervalRef = useRef(null);
+  const replayIntervalRef = useRef(null);
 
-  // Initialize simulation
-  const initializeSim = async () => {
+  const baseConfig = {
+    width: 30,
+    height: 30,
+    walkable_x1: walkableArea.x1,
+    walkable_y1: walkableArea.y1,
+    walkable_x2: walkableArea.x2,
+    walkable_y2: walkableArea.y2,
+    emitter_active: emitterActive,
+    spawn_interval: spawnInterval,
+    max_agents: maxAgents,
+    disturber_ratio: disturberRatio,
+    num_initial_fillers: numInitialFillers,
+    num_initial_anomalies: numInitialAnomalies,
+    grouping_ratio: groupingRatio,
+    group_size: groupSize,
+    cohesion_strength: cohesionStrength,
+    anomaly_grouping_ratio: anomalyGroupingRatio,
+    anomaly_group_size: anomalyGroupSize,
+    weight_moving_normal: weightMovingNormal,
+    weight_slowing_down: weightSlowingDown,
+    weight_going_opposite: weightGoingOpposite,
+    weight_stopped_suddenly: weightStoppedSuddenly,
+    weight_aggressive_charge: weightAggressiveCharge,
+    weight_social_talking: weightSocialTalking,
+  };
+
+  const applyBaseConfig = (config) => {
+    if (!config) return;
+    if (config.walkable_x1 !== undefined) {
+      setWalkableArea({ x1: +config.walkable_x1, y1: +config.walkable_y1, x2: +config.walkable_x2, y2: +config.walkable_y2 });
+    }
+    if (config.emitter_active !== undefined) setEmitterActive(Boolean(config.emitter_active));
+    if (config.spawn_interval !== undefined) setSpawnInterval(Number(config.spawn_interval));
+    if (config.max_agents !== undefined) setMaxAgents(Number(config.max_agents));
+    if (config.disturber_ratio !== undefined) setDisturberRatio(Number(config.disturber_ratio));
+    if (config.num_initial_fillers !== undefined) setNumInitialFillers(Number(config.num_initial_fillers));
+    if (config.num_initial_anomalies !== undefined) setNumInitialAnomalies(Number(config.num_initial_anomalies));
+    if (config.grouping_ratio !== undefined) setGroupingRatio(Number(config.grouping_ratio));
+    if (config.group_size !== undefined) setGroupSize(Number(config.group_size));
+    if (config.cohesion_strength !== undefined) setCohesionStrength(Number(config.cohesion_strength));
+  };
+
+  const stepSim = useCallback(async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/step`, { method: 'POST' });
+      if (!res.ok) throw new Error('Step request failed.');
+      const data = await res.json();
+      setCurrentStep(data.step);
+      setSimTime(data.time);
+      setCollisions(data.collisions);
+      setMetrics(data.metrics);
+      setAgents(data.agents);
+      setAgentsSpawned(data.agents_spawned);
+      setHistory((prev) => {
+        const next = [...prev, { step: data.step, ...data.metrics }];
+        if (next.length > 80) next.shift();
+        return next;
+      });
+      if (selectedAgent) {
+        const updated = data.agents.find((a) => a.id === selectedAgent.id);
+        if (updated) setSelectedAgent(updated);
+      }
+    } catch (err) {
+      setErrorMessage(err.message);
+      setIsPlaying(false);
+    }
+  }, [selectedAgent]);
+
+  const initializeSim = useCallback(async () => {
     try {
       setErrorMessage(null);
       const res = await fetch(`${BACKEND_URL}/initialize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          width,
-          height,
+          width: 30,
+          height: 30,
+          walkable_x1: walkableArea.x1,
+          walkable_y1: walkableArea.y1,
+          walkable_x2: walkableArea.x2,
+          walkable_y2: walkableArea.y2,
+          walkable_polygons: walkablePolygons.map((p) => p.vertices.flat()),
+          obstacles: obstacles.map((o) => {
+            if (o.type === 'rect') return { type: 'rect', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2 };
+            if (o.type === 'circle') return { type: 'circle', cx: o.cx, cy: o.cy, r: o.r };
+            if (o.type === 'polygon') return { type: 'polygon', vertices: o.vertices };
+            return o;
+          }),
           emitter_active: emitterActive,
           spawn_interval: spawnInterval,
           max_agents: maxAgents,
@@ -58,623 +188,290 @@ function App() {
           num_initial_anomalies: numInitialAnomalies,
           grouping_ratio: groupingRatio,
           group_size: groupSize,
-          cohesion_strength: cohesionStrength
-        })
+          cohesion_strength: cohesionStrength,
+        }),
       });
-      if (!res.ok) throw new Error("Failed to initialize backend simulation.");
-      const data = await res.json();
+      if (!res.ok) throw new Error('Failed to initialize backend simulation.');
+      await res.json();
       setHistory([]);
       setSelectedAgent(null);
       setInjectionCoords(null);
-      await fetchStep();
+      setObstaclesModified(false);
+      await stepSim();
     } catch (err) {
       setErrorMessage(err.message);
       setIsPlaying(false);
     }
-  };
+  }, [walkableArea, walkablePolygons, obstacles, emitterActive, spawnInterval, maxAgents, disturberRatio, numInitialFillers, numInitialAnomalies, groupingRatio, groupSize, cohesionStrength, stepSim]);
 
-  // Step simulation
-  const stepSim = async () => {
-    try {
-      const res = await fetch(`${BACKEND_URL}/step`, { method: 'POST' });
-      if (!res.ok) throw new Error("Step request failed.");
-      const data = await res.json();
-      
-      setCurrentStep(data.step);
-      setSimTime(data.time);
-      setCollisions(data.collisions);
-      setMetrics(data.metrics);
-      setAgents(data.agents);
-
-      // Append to chart history (keep last 80 steps)
-      setHistory(prev => {
-        const next = [...prev, {
-          step: data.step,
-          panicked: data.metrics.panicked,
-          annoyed: data.metrics.annoyed,
-          normal: data.metrics.normal,
-          fighting: data.metrics.fighting,
-          talking: data.metrics.talking
-        }];
-        if (next.length > 80) next.shift();
-        return next;
-      });
-
-      // Update selected agent details if currently active
-      if (selectedAgent) {
-        const updated = data.agents.find(a => a.id === selectedAgent.id);
-        if (updated) setSelectedAgent(updated);
-      }
-    } catch (err) {
-      setErrorMessage(err.message);
-      setIsPlaying(false);
-    }
-  };
-
-  // Inject agent
-  const injectAnomaly = async () => {
+  const injectAnomaly = useCallback(async (stateIdx, goal) => {
     if (!injectionCoords) return;
     try {
       const res = await fetch(`${BACKEND_URL}/inject_agent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          x: injectionCoords.x,
-          y: injectionCoords.y,
-          state_idx: injectState
-        })
+          x: injectionCoords.x, y: injectionCoords.y,
+          goal_x: goal.x, goal_y: goal.y,
+          w_comp: goal.wComp, state_idx: stateIdx,
+        }),
       });
-      if (!res.ok) throw new Error("Injection failed.");
+      if (!res.ok) throw new Error('Injection failed.');
       setInjectionCoords(null);
-      // Immediately step to sync position
-      await stepSim();
     } catch (err) {
       setErrorMessage(err.message);
     }
-  };
+  }, [injectionCoords]);
 
-  const fetchStep = async () => {
+  const runBatch = useCallback(async (spec) => {
     try {
-      const res = await fetch(`${BACKEND_URL}/metrics`);
+      setIsPlaying(false);
+      setIsBatchRunning(true);
+      setErrorMessage(null);
+      const res = await fetch(`${BACKEND_URL}/batch/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(spec),
+      });
       const data = await res.json();
-      if (data.active) {
-        setCurrentStep(data.step);
-        setSimTime(data.time);
-        setCollisions(data.collisions);
-        setMetrics({
-          normal: data.normal_count,
-          panicked: data.panicked_count,
-          annoyed: data.annoyed_count,
-          fighting: data.fighting_count,
-          talking: data.talking_count
-        });
-      }
+      if (!res.ok) throw new Error(data.detail || 'Batch run failed.');
+      setBatchResults(data);
+      setReplayRunIndex(data.results?.[0]?.run_index || null);
+      setReplayFrameIndex(0);
+      setActiveTab(2);
+      await stepSim();
     } catch (err) {
-      console.warn("Could not fetch initial stats.");
+      setErrorMessage(err.message);
+    } finally {
+      setIsBatchRunning(false);
     }
-  };
+  }, [stepSim]);
 
-  // Initialize once on mount
+
+
   useEffect(() => {
     initializeSim();
     return () => clearInterval(intervalRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Simulator play/pause loop
   useEffect(() => {
     if (isPlaying) {
-      intervalRef.current = setInterval(() => {
-        stepSim();
-      }, 100); // Step every 100ms
+      intervalRef.current = setInterval(stepSim, 100);
     } else {
       clearInterval(intervalRef.current);
     }
     return () => clearInterval(intervalRef.current);
-  }, [isPlaying]);
+  }, [isPlaying, stepSim]);
 
-  // Render canvas graphics
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    
-    // Clear canvas
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    clearInterval(replayIntervalRef.current);
+    if (!isReplayPlaying || !batchResults || replayRunIndex === null) return undefined;
+    const run = batchResults.results.find((item) => item.run_index === replayRunIndex);
+    const frameCount = run?.frames?.length || 0;
+    if (frameCount < 2) return undefined;
+    replayIntervalRef.current = setInterval(() => {
+      setReplayFrameIndex((prev) => (prev + 1) % frameCount);
+    }, 160);
+    return () => clearInterval(replayIntervalRef.current);
+  }, [isReplayPlaying, batchResults, replayRunIndex]);
 
-    const scale = canvas.width / width; // pixels per meter
-
-    // 1. Draw corridor boundaries (corridor is between Y=10m and Y=20m)
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(0, 10 * scale);
-    ctx.lineTo(canvas.width, 10 * scale);
-    ctx.moveTo(0, 20 * scale);
-    ctx.lineTo(canvas.width, 20 * scale);
-    ctx.stroke();
-
-    // Fill walls outside corridor with dark striping
-    ctx.fillStyle = '#0b0f19';
-    ctx.fillRect(0, 0, canvas.width, 10 * scale);
-    ctx.fillRect(0, 20 * scale, canvas.width, canvas.height - 20 * scale);
-
-    // 2. Draw lighting zone overlay (dim area on right half)
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
-    ctx.fillRect(15 * scale, 10 * scale, 15 * scale, 10 * scale);
-    ctx.strokeStyle = 'rgba(234, 179, 8, 0.4)';
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath();
-    ctx.moveTo(15 * scale, 10 * scale);
-    ctx.lineTo(15 * scale, 20 * scale);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // 3. Draw OOI Potential Wells
-    // OOI 1
-    drawOOI(ctx, 8.0, 8.0, 1.5, scale);
-    // OOI 2
-    drawOOI(ctx, 22.0, 22.0, 2.0, scale);
-
-    // 4. Draw Emitter and Goal zones
-    // Emitter A (Green)
-    ctx.fillStyle = 'rgba(34, 197, 94, 0.15)';
-    ctx.beginPath();
-    ctx.arc(3 * scale, 15 * scale, 1.5 * scale, 0, 2 * Math.PI);
-    ctx.fill();
-    ctx.strokeStyle = '#22c55e';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    
-    // Goal B (Red)
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.15)';
-    ctx.beginPath();
-    ctx.arc(27 * scale, 15 * scale, 1.5 * scale, 0, 2 * Math.PI);
-    ctx.fill();
-    ctx.strokeStyle = '#ef4444';
-    ctx.stroke();
-
-    // Label emitter and goals
-    ctx.fillStyle = '#22c55e';
-    ctx.font = 'bold 11px Outfit';
-    ctx.fillText("Emitter A", 2.2 * scale, 13 * scale);
-    ctx.fillStyle = '#ef4444';
-    ctx.fillText("Goal B", 26.2 * scale, 13 * scale);
-
-    // 5. Highlight group relationships if a grouped agent is selected
-    if (selectedAgent && selectedAgent.group_id > 0) {
-      const groupMembers = agents.filter(a => a.group_id === selectedAgent.group_id);
-      if (groupMembers.length > 1) {
-        ctx.strokeStyle = 'rgba(59, 130, 246, 0.4)';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        for (let i = 0; i < groupMembers.length; i++) {
-          for (let j = i + 1; j < groupMembers.length; j++) {
-            const dist = Math.hypot(groupMembers[i].x - groupMembers[j].x, groupMembers[i].y - groupMembers[j].y);
-            if (dist < 6.0) { // Only connect if within group visual proximity
-              ctx.moveTo(groupMembers[i].x * scale, groupMembers[i].y * scale);
-              ctx.lineTo(groupMembers[j].x * scale, groupMembers[j].y * scale);
-            }
-          }
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-    }
-
-    // 6. Draw agent connection lines for active conversation partners
-    agents.forEach(agent => {
-      if (agent.reaction === 'talking') {
-        // Find talking partner: nearest talking agent within 1.4 meters
-        const partner = agents.find(a => 
-          a.reaction === 'talking' && 
-          a.id !== agent.id && 
-          Math.hypot(a.x - agent.x, a.y - agent.y) < 1.4
-        );
-        if (partner && agent.id < partner.id) {
-          ctx.strokeStyle = 'rgba(168, 85, 247, 0.4)';
-          ctx.lineWidth = 2;
-          ctx.setLineDash([3, 3]);
-          ctx.beginPath();
-          ctx.moveTo(agent.x * scale, agent.y * scale);
-          ctx.lineTo(partner.x * scale, partner.y * scale);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-      }
-    });
-
-    // 7. Draw Agents
-    agents.forEach(agent => {
-      const cx = agent.x * scale;
-      const cy = agent.y * scale;
-      const radius = 0.3 * scale;
-
-      // Select color based on agent state/role/reaction
-      let agentColor = '#3b82f6'; // default normal blue
-      
-      if (agent.reaction === 'fighting') {
-        // Flashing scuffle colors (red/orange)
-        agentColor = Math.floor(Date.now() / 150) % 2 === 0 ? '#ef4444' : '#f97316';
-      } else if (agent.reaction === 'talking') {
-        agentColor = '#a855f7'; // soft purple
-      } else if (agent.reaction === 'panicked') {
-        agentColor = '#f59e0b'; // panicked orange
-      } else if (agent.reaction === 'annoyed') {
-        agentColor = '#ec4899'; // annoyed magenta
-      } else if (agent.type === 'anomaly') {
-        agentColor = '#ef4444'; // abnormal red
-      }
-
-      // Draw fighting impact ring
-      if (agent.reaction === 'fighting') {
-        ctx.strokeStyle = 'rgba(239, 68, 68, 0.5)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        const pulseRadius = radius * (1.1 + 0.3 * Math.sin(Date.now() / 80));
-        ctx.arc(cx, cy, pulseRadius, 0, 2 * Math.PI);
-        ctx.stroke();
-      }
-
-      // Draw agent body
-      ctx.fillStyle = agentColor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, 2 * Math.PI);
-      ctx.fill();
-      
-      // Draw highlight ring if selected
-      if (selectedAgent && selectedAgent.id === agent.id) {
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius + 3, 0, 2 * Math.PI);
-        ctx.stroke();
-      }
-
-      // Draw heading direction vector line
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + agent.heading_x * (radius * 1.5), cy + agent.heading_y * (radius * 1.5));
-      ctx.stroke();
-
-      // For abnormal agents, print current dynamic state label
-      if (agent.type === 'anomaly' && agent.reaction !== 'fighting' && agent.reaction !== 'talking') {
-        ctx.fillStyle = '#ef4444';
-        ctx.font = '9px Outfit';
-        ctx.fillText(agent.state, cx - 25, cy - 8);
-      }
-    });
-
-    // 8. Draw temporary placement marker for injection click
-    if (injectionCoords) {
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.4)';
-      ctx.beginPath();
-      ctx.arc(injectionCoords.x * scale, injectionCoords.y * scale, 0.35 * scale, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-
-  }, [agents, width, height, injectionCoords, selectedAgent]);
-
-  const drawOOI = (ctx, x, y, radius, scale) => {
-    ctx.strokeStyle = 'rgba(168, 85, 247, 0.3)';
-    ctx.lineWidth = 2;
-    for (let r = 0.5; r <= radius; r += 0.5) {
-      ctx.beginPath();
-      ctx.arc(x * scale, y * scale, r * scale, 0, 2 * Math.PI);
-      ctx.stroke();
-    }
-    ctx.fillStyle = 'rgba(168, 85, 247, 0.8)';
-    ctx.beginPath();
-    ctx.arc(x * scale, y * scale, 4, 0, 2 * Math.PI);
-    ctx.fill();
-  };
-
-  // Canvas interactive clicks
-  const handleCanvasClick = (e) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const clickX = ((e.clientX - rect.left) / rect.width) * width;
-    const clickY = ((e.clientY - rect.top) / rect.height) * height;
-
-    // First check if click selects an existing agent
-    const clickedAgent = agents.find(a => {
-      const dist = Math.sqrt((a.x - clickX) ** 2 + (a.y - clickY) ** 2);
-      return dist <= 0.6; // click tolerance
-    });
-
-    if (clickedAgent) {
-      setSelectedAgent(clickedAgent);
-      setInjectionCoords(null);
-    } else {
-      // Otherwise prepare coordinate to inject disturber
-      setInjectionCoords({ x: clickX, y: clickY });
-      setSelectedAgent(null);
-    }
-  };
-
-  const handleCanvasMouseMove = (e) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * width;
-    const y = ((e.clientY - rect.top) / rect.height) * height;
-    setCursorPos({ x: parseFloat(x.toFixed(1)), y: parseFloat(y.toFixed(1)) });
-  };
-
-  // SVG Line Chart coordinates computation
-  const getSvgChartPoints = (key) => {
-    if (history.length === 0) return '';
-    const chartW = 350;
-    const chartH = 150;
-    const maxVal = Math.max(...history.map(h => Math.max(h.panicked, h.annoyed, h.normal, h.fighting || 0, h.talking || 0, 10)), 15);
-    
-    return history.map((h, i) => {
-      const x = (i / (history.length - 1)) * chartW;
-      const y = chartH - (h[key] / maxVal) * chartH;
-      return `${x},${y}`;
-    }).join(' ');
-  };
+  const replayRun = batchResults?.results?.find((item) => item.run_index === replayRunIndex);
+  const replayFrame = replayRun?.frames?.[replayFrameIndex] || null;
+  const displayedAgents = replayFrame ? replayFrame.agents : agents;
 
   return (
-    <div className="container">
-      {/* Header */}
-      <header className="app-header">
-        <div className="logo-section">
-          <span className="live-pill">LIVE</span>
-          <h1>Hybrid Neural Crowd Simulator</h1>
-        </div>
-        <p className="subtitle">Visualizing EnvSocial-Diff Generative Crowds vs. Parameterized CEDRL Strategic Anomalies & Interactions</p>
-      </header>
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <Box sx={{ display: 'flex', height: '100vh', overflow: 'hidden', flexDirection: 'column', bgcolor: PEDFLOW.bg }}>
+        {/* Top Bar */}
+        <AppBar position="static" elevation={0} sx={{ background: PEDFLOW.panel, borderBottom: `1px solid ${PEDFLOW.border}`, height: 40, minHeight: 40 }}>
+          <Toolbar variant="dense" sx={{ minHeight: 40, px: 1.5, gap: 1 }}>
+            <Typography variant="h6" noWrap sx={{ fontWeight: 700, color: PEDFLOW.text, fontSize: '13px' }}>
+              Crowd Simulator
+            </Typography>
+            <Box sx={{ width: 1, height: 20, bgcolor: PEDFLOW.border }} />
+            <Tooltip title={isPlaying ? 'Pause' : 'Play'}>
+              <IconButton size="small" onClick={() => setIsPlaying(!isPlaying)} sx={{ color: isPlaying ? PEDFLOW.text : PEDFLOW.green }}>
+                {isPlaying ? <Pause fontSize="small" /> : <PlayArrow fontSize="small" />}
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="Single Step">
+              <IconButton size="small" onClick={stepSim} disabled={isPlaying} sx={{ color: PEDFLOW.text }}>
+                <SkipNext fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            <Box sx={{ flex: 1 }} />
+            <Typography variant="caption" sx={{ color: PEDFLOW.textMuted, fontFamily: 'monospace', fontSize: '11px' }}>
+              Step {currentStep} | {simTime.toFixed(1)}s | {agents.length} agents | {collisions} collisions
+            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: 1 }}>
+              {LEGEND.map((item) => (
+                <Box key={item.label} sx={{ display: 'flex', alignItems: 'center', gap: 0.4 }}>
+                  <Box sx={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: item.color }} />
+                  <Typography variant="caption" sx={{ color: PEDFLOW.textMuted, fontSize: '10px' }}>{item.label}</Typography>
+                </Box>
+              ))}
+            </Box>
+            <Tooltip title={isLightBg ? 'Dark mode' : 'Light mode'}>
+              <IconButton size="small" onClick={() => setIsLightBg(!isLightBg)} sx={{ color: PEDFLOW.text }}>
+                {isLightBg ? <Brightness4 fontSize="small" /> : <Brightness7 fontSize="small" />}
+              </IconButton>
+            </Tooltip>
+          </Toolbar>
+        </AppBar>
 
-      {errorMessage && (
-        <div className="error-banner">
-          <span>⚠️ Connection Error: {errorMessage}. Ensure FastAPI backend server is running on localhost:8000</span>
-          <button className="btn-secondary btn-sm" onClick={initializeSim}>Retry Connection</button>
-        </div>
-      )}
+        {errorMessage && (
+          <Box sx={{ px: 2, pt: 1 }}>
+            <Alert severity="error" variant="filled" onClose={() => setErrorMessage(null)} action={<Button color="inherit" size="small" onClick={initializeSim}>Retry</Button>}>
+              {errorMessage}
+            </Alert>
+          </Box>
+        )}
 
-      {/* Workspace Grid */}
-      <main className="dashboard-grid">
-        {/* Left Side: Setup & Settings Panel */}
-        <section className="glass-panel settings-panel">
-          <h3>Simulation Setup</h3>
-          
-          <div className="form-group">
-            <label>Spawn Interval (Steps): <span>{spawnInterval}</span></label>
-            <input type="range" min="2" max="15" value={spawnInterval} onChange={e => setSpawnInterval(Number(e.target.value))} />
-          </div>
+        {obstaclesModified && (
+          <Box sx={{ px: 2, pt: 1 }}>
+            <Alert severity="warning" variant="filled" action={<Button color="inherit" size="small" onClick={initializeSim}>Apply Now</Button>}>
+              Obstacles changed — click Initialize to apply before running
+            </Alert>
+          </Box>
+        )}
 
-          <div className="form-group">
-            <label>Max Crowd Size: <span>{maxAgents}</span></label>
-            <input type="range" min="10" max="60" value={maxAgents} onChange={e => setMaxAgents(Number(e.target.value))} />
-          </div>
-
-          <div className="form-group">
-            <label>Anomaly Ratio: <span>{Math.round(disturberRatio * 100)}%</span></label>
-            <input type="range" min="0.0" max="0.5" step="0.05" value={disturberRatio} onChange={e => setDisturberRatio(Number(e.target.value))} />
-          </div>
-
-          <div className="form-row">
-            <div className="form-group inline">
-              <label>Initial Fillers</label>
-              <input type="number" min="0" max="30" value={numInitialFillers} onChange={e => setNumInitialFillers(Number(e.target.value))} />
-            </div>
-            <div className="form-group inline">
-              <label>Initial Anomalies</label>
-              <input type="number" min="0" max="10" value={numInitialAnomalies} onChange={e => setNumInitialAnomalies(Number(e.target.value))} />
-            </div>
-          </div>
-
-          <hr className="divider" />
-          <h3>Group Setup</h3>
-
-          <div className="form-group">
-            <label>Grouping Ratio: <span>{Math.round(groupingRatio * 100)}%</span></label>
-            <input type="range" min="0.0" max="1.0" step="0.1" value={groupingRatio} onChange={e => setGroupingRatio(Number(e.target.value))} />
-          </div>
-
-          <div className="form-group">
-            <label>Group Size: <span>{groupSize}</span></label>
-            <input type="range" min="2" max="5" value={groupSize} onChange={e => setGroupSize(Number(e.target.value))} />
-          </div>
-
-          <div className="form-group">
-            <label>Cohesion Strength: <span>{cohesionStrength.toFixed(1)}</span></label>
-            <input type="range" min="0.0" max="2.0" step="0.2" value={cohesionStrength} onChange={e => setCohesionStrength(Number(e.target.value))} />
-          </div>
-
-          <div className="toggle-group">
-            <label className="checkbox-label">
-              <input type="checkbox" checked={emitterActive} onChange={e => setEmitterActive(e.target.checked)} />
-              Emitter E_A Active
-            </label>
-          </div>
-
-          <button className="btn-primary w-full" onClick={initializeSim}>Reset & Initialize</button>
-
-          <hr className="divider" />
-
-          <h3>Execution Controls</h3>
-          <div className="control-buttons">
-            <button className={`btn-control ${isPlaying ? 'active' : ''}`} onClick={() => setIsPlaying(!isPlaying)}>
-              {isPlaying ? '⏸️ Pause' : '▶️ Play Sim'}
-            </button>
-            <button className="btn-control btn-secondary" onClick={stepSim} disabled={isPlaying}>
-              ⏭️ Single Step
-            </button>
-          </div>
-        </section>
-
-        {/* Middle Side: Simulation Viewer Canvas */}
-        <section className="canvas-container">
-          <div className="canvas-header">
-            <span className="coordinate-indicator">Cursor: X: {cursorPos.x}m, Y: {cursorPos.y}m</span>
-            <div className="legend-items">
-              <span className="legend-dot normal"></span> Normal
-              <span className="legend-dot annoyed"></span> Annoyed
-              <span className="legend-dot panicked"></span> Panicked
-              <span className="legend-dot talking"></span> Talking
-              <span className="legend-dot fighting"></span> Fighting
-              <span className="legend-dot anomaly"></span> Anomaly
-            </div>
-          </div>
-          
-          <div className="canvas-wrapper">
-            <canvas 
-              ref={canvasRef} 
-              width={600} 
-              height={600} 
-              onClick={handleCanvasClick}
-              onMouseMove={handleCanvasMouseMove}
-            />
-          </div>
-          <p className="canvas-tip">💡 Click inside corridor walls to select agents or inject disturbers. Shift-click groups to highlight cohesive group members.</p>
-        </section>
-
-        {/* Right Side: Analytics & Details Panel */}
-        <section className="glass-panel analytics-panel">
-          <div className="stats-dashboard">
-            <div className="stat-card">
-              <span className="stat-label">Clock Step</span>
-              <span className="stat-value">{currentStep}</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-label">Elapsed Time</span>
-              <span className="stat-value">{simTime.toFixed(1)}s</span>
-            </div>
-            <div className="stat-card alert">
-              <span className="stat-label">Collisions</span>
-              <span className="stat-value">{collisions}</span>
-            </div>
-          </div>
-
-          <div className="live-counts-dashboard">
-            <h4>Live Crowd Reaction Analysis</h4>
-            <div className="count-bar-wrapper">
-              <div className="count-bar normal" style={{ width: `${(metrics.normal / Math.max(agents.length, 1)) * 100}%` }}></div>
-              <div className="count-bar annoyed" style={{ width: `${(metrics.annoyed / Math.max(agents.length, 1)) * 100}%` }}></div>
-              <div className="count-bar panicked" style={{ width: `${(metrics.panicked / Math.max(agents.length, 1)) * 100}%` }}></div>
-              <div className="count-bar talking" style={{ width: `${(metrics.talking / Math.max(agents.length, 1)) * 100}%` }}></div>
-              <div className="count-bar fighting" style={{ width: `${(metrics.fighting / Math.max(agents.length, 1)) * 100}%` }}></div>
-            </div>
-            <div className="count-labels">
-              <span className="text-normal">Normal: {metrics.normal}</span>
-              <span className="text-annoyed">Annoyed: {metrics.annoyed}</span>
-              <span className="text-panicked">Panicked: {metrics.panicked}</span>
-              <span className="text-talking">Talking: {metrics.talking}</span>
-              <span className="text-fighting">Fighting: {metrics.fighting}</span>
-            </div>
-          </div>
-
-          {/* svg chart */}
-          <div className="chart-box">
-            <h4>Psychological Reaction Trend</h4>
-            <div className="svg-chart-container">
-              <svg width="100%" height="150" viewBox="0 0 350 150" preserveAspectRatio="none">
-                {/* Horizontal reference grid lines */}
-                <line x1="0" y1="37" x2="350" y2="37" stroke="rgba(255,255,255,0.05)" />
-                <line x1="0" y1="75" x2="350" y2="75" stroke="rgba(255,255,255,0.05)" />
-                <line x1="0" y1="112" x2="350" y2="112" stroke="rgba(255,255,255,0.05)" />
-                
-                {/* Chart paths */}
-                {history.length > 1 && (
-                  <>
-                    <polyline fill="none" stroke="hsl(190, 90%, 50%)" strokeWidth="2.5" points={getSvgChartPoints('normal')} />
-                    <polyline fill="none" stroke="hsl(310, 85%, 60%)" strokeWidth="2.5" points={getSvgChartPoints('annoyed')} />
-                    <polyline fill="none" stroke="hsl(30, 90%, 55%)" strokeWidth="2.5" points={getSvgChartPoints('panicked')} />
-                    <polyline fill="none" stroke="hsl(265, 80%, 60%)" strokeWidth="2.5" points={getSvgChartPoints('talking')} />
-                    <polyline fill="none" stroke="hsl(0, 85%, 55%)" strokeWidth="2.5" points={getSvgChartPoints('fighting')} />
-                  </>
-                )}
-              </svg>
-            </div>
-          </div>
-
-          {/* Interactive Agent details or Inject Option */}
-          <div className="details-section">
-            {injectionCoords ? (
-              <div className="injection-widget">
-                <div className="widget-header">
-                  <h4>Inject Abnormal Agent</h4>
-                  <button className="btn-close" onClick={() => setInjectionCoords(null)}>✕</button>
-                </div>
-                <p className="coords-text">Position: X: {injectionCoords.x.toFixed(1)}m, Y: {injectionCoords.y.toFixed(1)}m</p>
-                <div className="form-group select">
-                  <label>Initial Behavioral State</label>
-                  <select value={injectState} onChange={e => setInjectState(Number(e.target.value))}>
-                    <option value={0}>Moving Normal</option>
-                    <option value={1}>Slowing Down</option>
-                    <option value={2}>Going Opposite</option>
-                    <option value={3}>Stopped Suddenly</option>
-                    <option value={4}>Aggressive Charge</option>
-                  </select>
-                </div>
-                <button className="btn-primary btn-sm w-full" onClick={injectAnomaly}>Inject Now</button>
-              </div>
-            ) : selectedAgent ? (
-              <div className="agent-details-widget">
-                <div className="widget-header">
-                  <h4>Agent Details (ID: {selectedAgent.id})</h4>
-                  <button className="btn-close" onClick={() => setSelectedAgent(null)}>✕</button>
-                </div>
-                <table className="details-table">
-                  <tbody>
-                    <tr>
-                      <td>Role Type</td>
-                      <td className={selectedAgent.type === 'anomaly' ? 'text-danger font-bold' : 'text-normal font-bold'}>
-                        {selectedAgent.type === 'anomaly' ? 'CEDRL Anomaly (Tier 2)' : 'EnvSocial-Diff (Tier 1)'}
-                      </td>
-                    </tr>
-                    {selectedAgent.group_id > 0 && (
-                      <tr>
-                        <td>Group Connection</td>
-                        <td className="text-normal font-bold">Group #{selectedAgent.group_id}</td>
-                      </tr>
-                    )}
-                    <tr>
-                      <td>Position</td>
-                      <td>X: {selectedAgent.x.toFixed(1)}m, Y: {selectedAgent.y.toFixed(1)}m</td>
-                    </tr>
-                    <tr>
-                      <td>Velocity</td>
-                      <td>Vx: {selectedAgent.vx.toFixed(2)}m/s, Vy: {selectedAgent.vy.toFixed(2)}m/s</td>
-                    </tr>
-                    <tr>
-                      <td>Psychological state</td>
-                      <td className={
-                        selectedAgent.reaction === 'panicked' ? 'text-panicked font-bold' : 
-                        selectedAgent.reaction === 'annoyed' ? 'text-annoyed font-bold' : 
-                        selectedAgent.reaction === 'talking' ? 'text-talking font-bold' :
-                        selectedAgent.reaction === 'fighting' ? 'text-fighting font-bold' : 'text-normal'
-                      }>
-                        {selectedAgent.reaction.toUpperCase()}
-                      </td>
-                    </tr>
-                    {selectedAgent.type === 'anomaly' && (
-                      <tr>
-                        <td>Current Behavior</td>
-                        <td className="text-danger font-bold">{selectedAgent.state}</td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+        {/* Main Area: Toolbar | Canvas | Properties */}
+        <Box sx={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          {/* Left Toolbar */}
+          <Box sx={{ width: 44, flexShrink: 0, bgcolor: PEDFLOW.panel, borderRight: `1px solid ${PEDFLOW.border}`, display: 'flex', flexDirection: 'column', alignItems: 'center', py: 1, gap: 0.5 }}>
+            {[
+              { id: 'select', icon: <NearMe fontSize="small" />, tip: 'Select / Inspect (V)', group: 'walk' },
+              { id: 'rect', icon: <CropSquare fontSize="small" />, tip: 'Draw Walkable Rect (R)', group: 'walk' },
+              { id: 'polygon', icon: <Hexagon fontSize="small" />, tip: 'Draw Walkable Polygon (P)', group: 'walk' },
+              { id: 'eraser', icon: <Backspace fontSize="small" />, tip: 'Eraser — remove polygon (E)', group: 'walk' },
+              null, // divider
+              { id: 'obs_rect', icon: <Square fontSize="small" />, tip: 'Obstacle Rectangle (Shift+R)', group: 'obs' },
+              { id: 'obs_circle', icon: <PanoramaFishEye fontSize="small" />, tip: 'Obstacle Circle (Shift+C)', group: 'obs' },
+              { id: 'obs_polygon', icon: <Hexagon fontSize="small" />, tip: 'Obstacle Polygon (Shift+P)', group: 'obs' },
+            ].map((tool, i) => tool === null ? (
+              <Box key={`div-${i}`} sx={{ width: 20, height: 1, bgcolor: PEDFLOW.border, my: 0.5 }} />
             ) : (
-              <div className="empty-details">
-                <p>Click on an agent to inspect details, or click empty space to place an anomaly.</p>
-              </div>
-            )}
-          </div>
-        </section>
-      </main>
-    </div>
+              <Tooltip key={tool.id} title={tool.tip} placement="right">
+                <IconButton
+                  size="small"
+                  onClick={() => setDrawingTool(tool.id)}
+                  sx={{
+                    width: 32, height: 32,
+                    color: drawingTool === tool.id ? (tool.group === 'obs' ? PEDFLOW.red : PEDFLOW.green) : PEDFLOW.textMuted,
+                    bgcolor: drawingTool === tool.id ? (tool.group === 'obs' ? 'rgba(239,68,68,0.12)' : 'rgba(34,197,94,0.12)') : 'transparent',
+                    '&:hover': { bgcolor: drawingTool === tool.id ? (tool.group === 'obs' ? 'rgba(239,68,68,0.2)' : 'rgba(34,197,94,0.2)') : 'rgba(255,255,255,0.06)' },
+                  }}
+                >
+                  {tool.icon}
+                </IconButton>
+              </Tooltip>
+            ))}
+          </Box>
+
+          {/* Canvas */}
+          <SimulationCanvas
+            agents={displayedAgents}
+            walkableArea={walkableArea}
+            walkablePolygons={walkablePolygons}
+            obstacles={obstacles}
+            emitterPos={emitterPos}
+            goalPos={goalPos}
+            anomalyArea={anomalyArea}
+            injectionCoords={injectionCoords}
+            selectedAgent={selectedAgent}
+            drawingTool={drawingTool}
+            isLightBg={isLightBg}
+            cursorPos={cursorPos}
+            onCursorMove={(x, y) => setCursorPos({ x, y })}
+            onAgentClick={(agent) => { setSelectedAgent(agent); setInjectionCoords(null); }}
+            onEmptyClick={(x, y) => { setInjectionCoords({ x, y }); setSelectedAgent(null); }}
+            onWalkableChange={setWalkableArea}
+            onPolygonsChange={setWalkablePolygons}
+            onObstaclesChange={(v) => { setObstaclesModified(true); setObstacles(v); }}
+            onEmitterChange={setEmitterPos}
+            onGoalChange={setGoalPos}
+          />
+
+          {/* Right Properties Panel */}
+          <PropertiesPanel
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            baseConfig={baseConfig}
+            applyBaseConfig={applyBaseConfig}
+            onInitialize={initializeSim}
+            emitterActive={emitterActive}
+            setEmitterActive={setEmitterActive}
+            spawnInterval={spawnInterval}
+            setSpawnInterval={setSpawnInterval}
+            maxAgents={maxAgents}
+            setMaxAgents={setMaxAgents}
+            disturberRatio={disturberRatio}
+            setDisturberRatio={setDisturberRatio}
+            numInitialFillers={numInitialFillers}
+            setNumInitialFillers={setNumInitialFillers}
+            numInitialAnomalies={numInitialAnomalies}
+            setNumInitialAnomalies={setNumInitialAnomalies}
+            groupingRatio={groupingRatio}
+            setGroupingRatio={setGroupingRatio}
+            groupSize={groupSize}
+            setGroupSize={setGroupSize}
+            cohesionStrength={cohesionStrength}
+            setCohesionStrength={setCohesionStrength}
+            anomalyGroupingRatio={anomalyGroupingRatio}
+            setAnomalyGroupingRatio={setAnomalyGroupingRatio}
+            anomalyGroupSize={anomalyGroupSize}
+            setAnomalyGroupSize={setAnomalyGroupSize}
+            weightMovingNormal={weightMovingNormal}
+            setWeightMovingNormal={setWeightMovingNormal}
+            weightSlowingDown={weightSlowingDown}
+            setWeightSlowingDown={setWeightSlowingDown}
+            weightGoingOpposite={weightGoingOpposite}
+            setWeightGoingOpposite={setWeightGoingOpposite}
+            weightStoppedSuddenly={weightStoppedSuddenly}
+            setWeightStoppedSuddenly={setWeightStoppedSuddenly}
+            weightAggressiveCharge={weightAggressiveCharge}
+            setWeightAggressiveCharge={setWeightAggressiveCharge}
+            weightSocialTalking={weightSocialTalking}
+            setWeightSocialTalking={setWeightSocialTalking}
+            walkableArea={walkableArea}
+            setWalkableArea={setWalkableArea}
+            walkablePolygons={walkablePolygons}
+            setWalkablePolygons={setWalkablePolygons}
+            obstacles={obstacles}
+            setObstacles={(v) => { setObstaclesModified(true); setObstacles(v); }}
+            anomalyArea={anomalyArea}
+            setAnomalyArea={setAnomalyArea}
+            drawingTool={drawingTool}
+            setDrawingTool={setDrawingTool}
+            cursorPos={cursorPos}
+            currentStep={currentStep}
+            simTime={simTime}
+            collisions={collisions}
+            metrics={metrics}
+            agents={agents}
+            agentsSpawned={agentsSpawned}
+            history={history}
+            selectedAgent={selectedAgent}
+            injectionCoords={injectionCoords}
+            onInject={injectAnomaly}
+            onDismissInjection={() => setInjectionCoords(null)}
+            onCloseSelectedAgent={() => setSelectedAgent(null)}
+            onRunBatch={runBatch}
+            isBatchRunning={isBatchRunning}
+            batchResults={batchResults}
+            replayRunIndex={replayRunIndex}
+            setReplayRunIndex={setReplayRunIndex}
+            replayFrameIndex={replayFrameIndex}
+            setReplayFrameIndex={setReplayFrameIndex}
+            isReplayPlaying={isReplayPlaying}
+            setIsReplayPlaying={setIsReplayPlaying}
+            onLoadResults={(data) => { setBatchResults(data); setReplayRunIndex(data.results?.[0]?.run_index || null); setReplayFrameIndex(0); }}
+          />
+        </Box>
+      </Box>
+    </ThemeProvider>
   );
 }
 

@@ -64,16 +64,47 @@ check_conda() {
     fi
 }
 
+# 2b. Detect the system package manager (Arch Linux / pacman vs Debian-Ubuntu / apt)
+check_pkg_manager() {
+    if command -v pacman &> /dev/null; then
+        PKG_MANAGER="pacman"
+    elif command -v apt-get &> /dev/null; then
+        PKG_MANAGER="apt"
+    else
+        log_error "No supported package manager found (pacman or apt)."
+        log_error "Supported distros: Arch Linux / Debian / Ubuntu / WSL."
+        exit 1
+    fi
+}
+
+# Install system dependencies with the detected package manager
+install_system_dependencies() {
+    check_pkg_manager
+    log_info "Detected package manager: $PKG_MANAGER"
+
+    if [ "$PKG_MANAGER" = "pacman" ]; then
+        log_info "Installing system dependencies via pacman (may prompt for sudo password)..."
+        sudo pacman -S --needed --noconfirm \
+            base-devel cmake git curl python python-pip \
+            mesa glib2 libpng libjpeg-turbo \
+            vulkan-headers vulkan-icd-loader glfw
+        log_info "Note: PyTorch is installed via pip with bundled CUDA libs, but you still need the NVIDIA driver."
+        log_info "For the CUDA toolkit on Arch run: sudo pacman -S cuda (optional; not required to run the simulator)."
+    else
+        log_info "Installing system dependencies via apt (may prompt for sudo password)..."
+        sudo apt update
+        sudo apt install -y build-essential cmake git curl python3-dev python3-pip \
+                            libgl1-mesa-glx libglib2.0-0 libpng-dev libjpeg-dev \
+                            libvulkan-dev libglfw3-dev
+    fi
+}
+
 # 3. Setup phase
 setup_project() {
     log_step "Starting Project Setup..."
 
     # Install System Dependencies
-    log_info "Checking/Installing system dependencies (may prompt for sudo password)..."
-    sudo apt update
-    sudo apt install -y build-essential cmake git curl python3-dev python3-pip \
-                        libgl1-mesa-glx libglib2.0-0 libpng-dev libjpeg-dev \
-                        libvulkan-dev libglfw3-dev
+    install_system_dependencies
 
     # Clone External Repositories if not present
     log_info "Configuring sub-repositories..."
@@ -123,6 +154,8 @@ setup_project() {
     # Compile Python-RVO2
     log_info "Compiling and installing Python-RVO2 bindings..."
     cd "$WORKSPACE_DIR/Python-RVO2"
+    # Modern cmake refuses the project's old minimum-version policy; patch setup.py accordingly
+    sed -i "s/\['cmake', '\.\.\/\.\.', '-DCMAKE_CXX_FLAGS=-fPIC'\]/['cmake', '..\/..', '-DCMAKE_CXX_FLAGS=-fPIC', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5']/" setup.py
     conda run -n "$CONDA_ENV_NAME" python setup.py build
     conda run -n "$CONDA_ENV_NAME" python setup.py install
     cd "$WORKSPACE_DIR"
